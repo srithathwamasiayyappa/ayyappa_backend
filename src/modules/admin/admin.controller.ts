@@ -3,6 +3,7 @@ import {
   Get, 
   Post, 
   Put, 
+  Patch,
   Delete, 
   Body, 
   Param, 
@@ -2454,17 +2455,20 @@ export class AdminController {
     }
   }
 
-  // 11. User Management
+  // 11. User Management (Customer / Devotee DB-driven endpoints)
   @Get('users')
   async getUsers(
     @Query('page') page: string = '1',
     @Query('limit') limit: string = '20',
     @Query('search') search?: string,
     @Query('status') status?: string,
+    @Query('customerOnly') customerOnly?: string,
+    @Query('lang') lang: string = 'en',
   ) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const take = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
     const skip = (pageNum - 1) * take;
+    const targetLang = (lang || 'en').toLowerCase().trim();
 
     const where: any = {};
     if (status === 'soft_deleted') {
@@ -2476,35 +2480,169 @@ export class AdminController {
       where.isDeleted = false;
     }
 
-    if (search) {
+    if (customerOnly === 'true') {
+      where.templeMemberships = { none: {} };
+    }
+
+    if (search && search.trim()) {
+      const q = search.trim();
       where.OR = [
-        { phoneNumber: { contains: search } },
-        { fullName: { contains: search } },
-        { deviceUuid: { contains: search } }
+        { phoneNumber: { contains: q } },
+        { fullName: { contains: q } },
+        { email: { contains: q } },
+        { city: { contains: q } },
+        { state: { contains: q } },
+        { district: { contains: q } },
+        { pincode: { contains: q } },
+        { deviceUuid: { contains: q } },
       ];
     }
 
-    const [totalRecords, users] = await Promise.all([
-      this.prisma.appUser.count({ where }),
-      this.prisma.appUser.findMany({
-        where,
-        skip,
-        take,
-        orderBy: { updatedAt: 'desc' }
-      })
-    ]);
+    try {
+      const [totalRecords, users] = await Promise.all([
+        this.prisma.appUser.count({ where }),
+        this.prisma.appUser.findMany({
+          where,
+          skip,
+          take,
+          include: {
+            rashi: {
+              include: {
+                translations: {
+                  where: { language: { code: targetLang } },
+                },
+              },
+            },
+            nakshatra: {
+              include: {
+                translations: {
+                  where: { language: { code: targetLang } },
+                },
+              },
+            },
+          },
+          orderBy: { updatedAt: 'desc' },
+        }),
+      ]);
 
-    return {
-      data: users,
-      meta: {
-        page: pageNum,
-        limit: take,
-        totalRecords,
-        totalPages: Math.ceil(totalRecords / take),
-        hasNextPage: pageNum < Math.ceil(totalRecords / take),
-        hasPreviousPage: pageNum > 1
+      const mapped = users.map((u: any) => ({
+        ...u,
+        dateOfBirth: u.dateOfBirth ? new Date(u.dateOfBirth).toISOString().split('T')[0] : null,
+        rashiName: u.rashi?.translations?.[0]?.name || u.rashi?.code || null,
+        nakshatraName: u.nakshatra?.translations?.[0]?.name || u.nakshatra?.code || null,
+      }));
+
+      return {
+        data: mapped,
+        meta: {
+          page: pageNum,
+          limit: take,
+          totalRecords,
+          totalPages: Math.max(1, Math.ceil(totalRecords / take)),
+          hasNextPage: pageNum < Math.ceil(totalRecords / take),
+          hasPreviousPage: pageNum > 1,
+        },
+      };
+    } catch (err: any) {
+      console.warn('[Admin] getUsers Prisma query fallback to raw SQL:', err?.message || err);
+      try {
+        const rows: any[] = await this.prisma.$queryRawUnsafe(
+          'SELECT * FROM `app_users` ORDER BY `id` DESC',
+        );
+
+        let filtered = Array.isArray(rows) ? rows : [];
+        if (status === 'soft_deleted') {
+          filtered = filtered.filter((u: any) => Boolean(u.is_deleted));
+        } else if (status === 'deletion_requested') {
+          filtered = filtered.filter((u: any) => Boolean(u.deletion_requested) && !Boolean(u.is_deleted));
+        } else if (status === 'active') {
+          filtered = filtered.filter((u: any) => !Boolean(u.is_deleted));
+        }
+
+        if (customerOnly === 'true') {
+          try {
+            const memberships: any[] = await this.prisma.$queryRawUnsafe(
+              'SELECT DISTINCT `user_id` FROM `temple_memberships`',
+            );
+            const dkIds = new Set(memberships.map((m: any) => Number(m.user_id)));
+            filtered = filtered.filter((u: any) => !dkIds.has(Number(u.id)));
+          } catch (_) {
+            // temple_memberships table may not exist in this DB
+          }
+        }
+
+        if (search && search.trim()) {
+          const q = search.trim().toLowerCase();
+          filtered = filtered.filter((u: any) =>
+            [
+              u.phone_number,
+              u.full_name,
+              u.email,
+              u.city,
+              u.state,
+              u.district,
+              u.pincode,
+              u.device_uuid,
+            ].some((val) => val && String(val).toLowerCase().includes(q)),
+          );
+        }
+
+        const totalRecords = filtered.length;
+        const sliced = filtered.slice(skip, skip + take);
+
+        const mapped = sliced.map((u: any) => ({
+          id: Number(u.id),
+          phoneNumber: u.phone_number ?? null,
+          email: u.email ?? null,
+          fullName: u.full_name ?? null,
+          deviceUuid: u.device_uuid ?? null,
+          preferredLang: u.preferred_lang || 'te',
+          dateOfBirth: u.date_of_birth ? new Date(u.date_of_birth).toISOString().split('T')[0] : null,
+          gender: u.gender ?? null,
+          rashiId: u.rashi_id != null ? Number(u.rashi_id) : null,
+          nakshatraId: u.nakshatra_id != null ? Number(u.nakshatra_id) : null,
+          profileImageUrl: u.profile_image_url ?? null,
+          addressLine: u.address_line ?? null,
+          state: u.state ?? null,
+          district: u.district ?? null,
+          city: u.city ?? null,
+          pincode: u.pincode ?? null,
+          devotionalUpdatesEnabled: u.devotional_updates_enabled !== undefined ? Boolean(u.devotional_updates_enabled) : true,
+          profileOnboardingStatus: u.profile_onboarding_status ?? null,
+          isSuspended: Boolean(u.is_suspended),
+          isDeleted: Boolean(u.is_deleted),
+          deletionRequested: Boolean(u.deletion_requested),
+          createdAt: u.created_at,
+          updatedAt: u.updated_at,
+        }));
+
+        return {
+          data: mapped,
+          meta: {
+            page: pageNum,
+            limit: take,
+            totalRecords,
+            totalPages: Math.max(1, Math.ceil(totalRecords / take)),
+            hasNextPage: pageNum < Math.ceil(totalRecords / take),
+            hasPreviousPage: pageNum > 1,
+          },
+        };
+      } catch (rawErr: any) {
+        console.error('[Admin] getUsers raw SQL error:', rawErr?.message || rawErr);
+        return {
+          data: [],
+          error: rawErr?.message || 'Database query failed',
+          meta: {
+            page: pageNum,
+            limit: take,
+            totalRecords: 0,
+            totalPages: 1,
+            hasNextPage: false,
+            hasPreviousPage: false,
+          },
+        };
       }
-    };
+    }
   }
 
   // 11b. Specific Endpoint: Pending Account Deletion Requests
@@ -2558,6 +2696,145 @@ export class AdminController {
     } catch {
       return { success: true, count: 0, data: [] };
     }
+  }
+
+  // 11c-2. Get Single Customer (AppUser) by ID directly from DB
+  @Get('users/:id')
+  async getUserById(@Param('id') id: string, @Query('lang') lang: string = 'en') {
+    const userId = Number(id);
+    if (!Number.isFinite(userId)) {
+      throw new NotFoundException('Customer user not found');
+    }
+    const targetLang = (lang || 'en').toLowerCase().trim();
+    try {
+      const user: any = await this.prisma.appUser.findUnique({
+        where: { id: userId },
+        include: {
+          rashi: {
+            include: {
+              translations: {
+                where: { language: { code: targetLang } },
+              },
+            },
+          },
+          nakshatra: {
+            include: {
+              translations: {
+                where: { language: { code: targetLang } },
+              },
+            },
+          },
+        },
+      });
+      if (!user) {
+        throw new NotFoundException('Customer user not found');
+      }
+      return {
+        success: true,
+        data: {
+          ...user,
+          dateOfBirth: user.dateOfBirth ? new Date(user.dateOfBirth).toISOString().split('T')[0] : null,
+          rashiName: user.rashi?.translations?.[0]?.name || user.rashi?.code || null,
+          nakshatraName: user.nakshatra?.translations?.[0]?.name || user.nakshatra?.code || null,
+        },
+      };
+    } catch (err: any) {
+      if (err instanceof NotFoundException) throw err;
+      console.warn('[Admin] getUserById raw SQL fallback:', err?.message || err);
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        'SELECT * FROM `app_users` WHERE `id` = ? LIMIT 1',
+        userId,
+      );
+      if (!rows || rows.length === 0) {
+        throw new NotFoundException('Customer user not found');
+      }
+      const u = rows[0];
+      return {
+        success: true,
+        data: {
+          id: u.id,
+          phoneNumber: u.phone_number,
+          email: u.email,
+          fullName: u.full_name,
+          deviceUuid: u.device_uuid,
+          preferredLang: u.preferred_lang || 'te',
+          dateOfBirth: u.date_of_birth ? new Date(u.date_of_birth).toISOString().split('T')[0] : null,
+          gender: u.gender,
+          rashiId: u.rashi_id,
+          nakshatraId: u.nakshatra_id,
+          profileImageUrl: u.profile_image_url,
+          addressLine: u.address_line,
+          state: u.state,
+          district: u.district,
+          city: u.city,
+          pincode: u.pincode,
+          devotionalUpdatesEnabled: Boolean(u.devotional_updates_enabled),
+          profileOnboardingStatus: u.profile_onboarding_status,
+          isSuspended: Boolean(u.is_suspended),
+          isDeleted: Boolean(u.is_deleted),
+          createdAt: u.created_at,
+          updatedAt: u.updated_at,
+        },
+      };
+    }
+  }
+
+  // 11c-3. Update Customer (AppUser) by ID directly in DB
+  @Put('users/:id')
+  async updateUser(@Param('id') id: string, @Body() body: any) {
+    const userId = Number(id);
+    const existing = await this.prisma.appUser.findUnique({ where: { id: userId } });
+    if (!existing) {
+      throw new NotFoundException('Customer user not found');
+    }
+
+    const updateData: any = {};
+    if (body.fullName !== undefined) updateData.fullName = body.fullName ? String(body.fullName).trim() : null;
+    if (body.email !== undefined) updateData.email = body.email ? String(body.email).trim() : null;
+    if (body.phoneNumber !== undefined) updateData.phoneNumber = body.phoneNumber ? String(body.phoneNumber).trim() : null;
+    if (body.gender !== undefined) updateData.gender = body.gender ? String(body.gender).trim() : null;
+    if (body.dateOfBirth !== undefined) {
+      updateData.dateOfBirth = body.dateOfBirth ? new Date(String(body.dateOfBirth).split('T')[0] + 'T00:00:00.000Z') : null;
+    }
+    if (body.rashiId !== undefined) updateData.rashiId = body.rashiId ? Number(body.rashiId) : null;
+    if (body.nakshatraId !== undefined) updateData.nakshatraId = body.nakshatraId ? Number(body.nakshatraId) : null;
+    if (body.profileImageUrl !== undefined) updateData.profileImageUrl = body.profileImageUrl ? String(body.profileImageUrl).trim() : null;
+    if (body.addressLine !== undefined) updateData.addressLine = body.addressLine ? String(body.addressLine).trim() : null;
+    if (body.state !== undefined) updateData.state = body.state ? String(body.state).trim() : null;
+    if (body.district !== undefined) updateData.district = body.district ? String(body.district).trim() : null;
+    if (body.city !== undefined) updateData.city = body.city ? String(body.city).trim() : null;
+    if (body.pincode !== undefined) updateData.pincode = body.pincode ? String(body.pincode).trim() : null;
+    if (body.preferredLang !== undefined) updateData.preferredLang = String(body.preferredLang).trim();
+    if (body.devotionalUpdatesEnabled !== undefined) updateData.devotionalUpdatesEnabled = Boolean(body.devotionalUpdatesEnabled);
+    if (body.isSuspended !== undefined) updateData.isSuspended = Boolean(body.isSuspended);
+
+    const updated = await this.prisma.appUser.update({
+      where: { id: userId },
+      data: updateData,
+    });
+
+    return {
+      success: true,
+      message: 'Customer record updated successfully.',
+      data: updated,
+    };
+  }
+
+  // 11c-4. Bulk Delete Customer (AppUser) records
+  @Post('users/bulk-delete')
+  async bulkDeleteUsers(@Body() body: { ids: number[] }) {
+    const ids = Array.isArray(body?.ids) ? body.ids.map(Number).filter(Number.isFinite) : [];
+    if (ids.length === 0) {
+      return { success: false, message: 'No customer IDs provided.' };
+    }
+    const result = await this.prisma.appUser.deleteMany({
+      where: { id: { in: ids } },
+    });
+    return {
+      success: true,
+      deletedCount: result.count,
+      message: `${result.count} customer record(s) deleted from database.`,
+    };
   }
 
   // 11d. Dharma Kartha Records with full Temple details (Events, Festivals, Contact, Timings & Aarthi, Gallery, Speciality, About)
@@ -3633,9 +3910,78 @@ export class AdminController {
   // GODS & GODDESSES (DEITIES) MANAGEMENT (CRUD for Admin Console)
   // =========================================================
 
-  @Get('deities')
-  async getDeities(@Query('lang') lang?: string) {
+  private deityTypeColumnEnsured = false;
+
+  private async ensureDeityTypeColumn() {
+    if (this.deityTypeColumnEnsured) return;
+    try {
+      await this.prisma.$executeRawUnsafe(
+        'ALTER TABLE `deities` ADD COLUMN `deity_type` VARCHAR(80) NULL',
+      );
+    } catch (_) {
+      // Column already exists or table handled elsewhere
+    }
+    this.deityTypeColumnEnsured = true;
+  }
+
+  @Get('deities/:id')
+  async getDeityById(@Param('id') id: string, @Query('lang') lang?: string) {
     const targetLang = (lang || '').toLowerCase().trim();
+    try {
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        'SELECT * FROM `deities` WHERE (`slug` = ? OR `id` = ?) LIMIT 1',
+        id,
+        id,
+      );
+      if (Array.isArray(rows) && rows.length > 0) {
+        const d = rows[0];
+        let localizedName = d.name;
+        if (targetLang === 'te' && d.telugu_name) localizedName = d.telugu_name;
+        else if (targetLang === 'ta' && d.tamil_name) localizedName = d.tamil_name;
+        else if (targetLang === 'kn' && d.kannada_name) localizedName = d.kannada_name;
+        else if (targetLang === 'hi' && d.hindi_name) localizedName = d.hindi_name;
+
+        return {
+          success: true,
+          data: {
+            id: d.slug || String(d.id),
+            rawId: d.id,
+            slug: d.slug || String(d.id),
+            name: localizedName,
+            englishName: d.name,
+            teluguName: d.telugu_name || '',
+            tamilName: d.tamil_name || '',
+            kannadaName: d.kannada_name || '',
+            hindiName: d.hindi_name || '',
+            description: d.description || '',
+            category: d.category || '',
+            deityType: d.deity_type || '',
+            imageUrl: d.image_url || '',
+            isFeatured: Boolean(d.is_featured),
+            displayOrder: d.order_index ?? 0,
+            isActive: Boolean(d.is_active),
+          },
+        };
+      }
+    } catch (err) {
+      console.warn('[Admin] getDeityById error:', err);
+    }
+    return { success: false, data: null };
+  }
+
+  @Get('deities')
+  async getDeities(
+    @Query('lang') lang?: string,
+    @Query('search') search?: string,
+    @Query('category') category?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const targetLang = (lang || '').toLowerCase().trim();
+    const searchQ = (search || '').toLowerCase().trim();
+    const catFilter = (category || '').trim();
+    const pageNum = Math.max(1, parseInt(page || '1', 10) || 1);
+    const limitNum = Math.max(1, parseInt(limit || '0', 10) || 0);
 
     // 1. Dedicated MySQL `deities` table
     try {
@@ -3643,7 +3989,22 @@ export class AdminController {
         'SELECT * FROM `deities` WHERE `is_active` = 1 ORDER BY `order_index` ASC, `id` ASC'
       );
       if (Array.isArray(dbDeities) && dbDeities.length > 0) {
-        const mapped = dbDeities.map((d: any) => {
+        const categories = Array.from(
+          new Set(
+            dbDeities
+              .map((d: any) => (d.category || '').trim())
+              .filter((c: string) => Boolean(c)),
+          ),
+        );
+        const deityTypes = Array.from(
+          new Set(
+            dbDeities
+              .map((d: any) => (d.deity_type || '').trim())
+              .filter((t: string) => Boolean(t)),
+          ),
+        );
+
+        let mapped = dbDeities.map((d: any) => {
           let localizedName = d.name;
           if (targetLang === 'te' && d.telugu_name) localizedName = d.telugu_name;
           else if (targetLang === 'ta' && d.tamil_name) localizedName = d.tamil_name;
@@ -3660,7 +4021,8 @@ export class AdminController {
             kannadaName: d.kannada_name || '',
             hindiName: d.hindi_name || '',
             description: d.description || '',
-            category: d.category || 'popular',
+            category: d.category || '',
+            deityType: d.deity_type || '',
             imageUrl: d.image_url || '',
             image: d.image_url || '',
             isFeatured: Boolean(d.is_featured),
@@ -3668,10 +4030,34 @@ export class AdminController {
             isActive: Boolean(d.is_active),
           };
         });
+
+        if (catFilter && catFilter !== 'ALL') {
+          mapped = mapped.filter((d) => (d.category || '').toLowerCase() === catFilter.toLowerCase());
+        }
+        if (searchQ) {
+          mapped = mapped.filter((d) =>
+            (d.name || '').toLowerCase().includes(searchQ) ||
+            (d.englishName || '').toLowerCase().includes(searchQ) ||
+            (d.description || '').toLowerCase().includes(searchQ) ||
+            (d.slug || '').toLowerCase().includes(searchQ)
+          );
+        }
+
+        const total = mapped.length;
+        const totalPages = limitNum > 0 ? Math.max(1, Math.ceil(total / limitNum)) : 1;
+        const paginated = limitNum > 0
+          ? mapped.slice((pageNum - 1) * limitNum, pageNum * limitNum)
+          : mapped;
+
         return {
           success: true,
-          total: mapped.length,
-          data: mapped,
+          total,
+          page: pageNum,
+          limit: limitNum || total,
+          totalPages,
+          categories,
+          deityTypes,
+          data: paginated,
         };
       }
     } catch (err) {
@@ -3723,6 +4109,58 @@ export class AdminController {
       return { success: false, statusCode: 400, message: 'Deity name is required.' };
     }
 
+    const slug = (body.slug || body.id || body.name)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+
+    let finalImageUrl = body.imageUrl?.trim() || '';
+    if (finalImageUrl.startsWith('data:image/')) {
+      finalImageUrl = this.saveBase64Image(finalImageUrl, 'deity');
+    }
+
+    const categoryVal = (body.category || '').trim();
+    const deityTypeVal = (body.deityType || '').trim();
+    const orderIdx = parseInt(body.displayOrder, 10) || 1;
+    const isActiveVal = body.isActive !== undefined ? (body.isActive ? 1 : 0) : 1;
+
+    try {
+      await this.ensureDeityTypeColumn();
+      await this.prisma.$executeRawUnsafe(
+        'INSERT INTO `deities` (`slug`, `name`, `telugu_name`, `tamil_name`, `kannada_name`, `hindi_name`, `description`, `category`, `deity_type`, `image_url`, `order_index`, `is_active`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        slug,
+        body.englishName?.trim() || body.name.trim(),
+        body.teluguName?.trim() || '',
+        body.tamilName?.trim() || '',
+        body.kannadaName?.trim() || '',
+        body.hindiName?.trim() || '',
+        body.description?.trim() || '',
+        categoryVal,
+        deityTypeVal,
+        finalImageUrl,
+        orderIdx,
+        isActiveVal,
+      );
+      return {
+        success: true,
+        message: 'Deity created successfully.',
+        data: {
+          id: slug,
+          slug,
+          name: body.name.trim(),
+          category: categoryVal,
+          deityType: deityTypeVal,
+          description: body.description?.trim() || '',
+          imageUrl: finalImageUrl,
+          displayOrder: orderIdx,
+          isActive: Boolean(isActiveVal),
+        },
+      };
+    } catch (dbErr) {
+      console.warn('[Admin] createDeity direct table insert fallback:', dbErr);
+    }
+
     const deityId = (body.id || 'DEITY_' + body.name)
       .trim()
       .toUpperCase()
@@ -3739,16 +4177,11 @@ export class AdminController {
       return { success: false, statusCode: 409, message: `Deity with ID "${deityId}" already exists.` };
     }
 
-    let finalImageUrl = body.imageUrl?.trim() || '/images/pooja-altar.jpg';
-    if (finalImageUrl.startsWith('data:image/')) {
-      finalImageUrl = this.saveBase64Image(finalImageUrl, 'deity');
-    }
-
     const newDeity = {
       id: deityId,
       name: body.name.trim(),
       alternateName: body.alternateName?.trim() || '',
-      category: body.category || 'God',
+      category: categoryVal,
       vahana: body.vahana?.trim() || '',
       moolaMantra: body.moolaMantra?.trim() || '',
       primaryTemple: body.primaryTemple?.trim() || '',
@@ -3778,6 +4211,62 @@ export class AdminController {
     @Param('id') id: string,
     @Body() body: any
   ) {
+    try {
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        'SELECT * FROM `deities` WHERE (`slug` = ? OR `id` = ?) LIMIT 1',
+        id,
+        id,
+      );
+      if (Array.isArray(rows) && rows.length > 0) {
+        const existing = rows[0];
+        let finalImg = body.imageUrl !== undefined ? body.imageUrl.trim() : existing.image_url;
+        if (finalImg && finalImg.startsWith('data:image/')) {
+          finalImg = this.saveBase64Image(finalImg, 'deity');
+        }
+        const nextName = body.englishName?.trim() || body.name?.trim() || existing.name;
+        const nextCategory = body.category !== undefined ? String(body.category).trim() : existing.category;
+        const nextDeityType = body.deityType !== undefined ? String(body.deityType).trim() : (existing.deity_type || '');
+        const nextDesc = body.description !== undefined ? body.description.trim() : existing.description;
+        const nextOrder = body.displayOrder !== undefined ? parseInt(body.displayOrder, 10) : existing.order_index;
+        const nextActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
+
+        await this.ensureDeityTypeColumn();
+        await this.prisma.$executeRawUnsafe(
+          'UPDATE `deities` SET `name` = ?, `telugu_name` = ?, `tamil_name` = ?, `kannada_name` = ?, `hindi_name` = ?, `category` = ?, `deity_type` = ?, `description` = ?, `image_url` = ?, `order_index` = ?, `is_active` = ? WHERE `id` = ?',
+          nextName,
+          body.teluguName !== undefined ? body.teluguName.trim() : (existing.telugu_name || ''),
+          body.tamilName !== undefined ? body.tamilName.trim() : (existing.tamil_name || ''),
+          body.kannadaName !== undefined ? body.kannadaName.trim() : (existing.kannada_name || ''),
+          body.hindiName !== undefined ? body.hindiName.trim() : (existing.hindi_name || ''),
+          nextCategory,
+          nextDeityType,
+          nextDesc,
+          finalImg,
+          nextOrder,
+          nextActive,
+          existing.id,
+        );
+
+        return {
+          success: true,
+          message: 'Deity updated successfully.',
+          data: {
+            id: existing.slug || String(existing.id),
+            slug: existing.slug || String(existing.id),
+            name: nextName,
+            category: nextCategory,
+            deityType: nextDeityType,
+            description: nextDesc,
+            imageUrl: finalImg,
+            displayOrder: nextOrder,
+            isActive: Boolean(nextActive),
+          },
+        };
+      }
+    } catch (dbErr) {
+      console.warn('[Admin] updateDeity direct table fallback:', dbErr);
+    }
+
     const setting = await this.prisma.appSetting.findUnique({ where: { key: 'deities' } });
     let deities: any[] = [];
     if (setting && setting.value) {
@@ -3821,6 +4310,22 @@ export class AdminController {
 
   @Delete('deities/:id')
   async deleteDeity(@Param('id') id: string) {
+    try {
+      const affected = await this.prisma.$executeRawUnsafe(
+        'DELETE FROM `deities` WHERE `slug` = ? OR `id` = ?',
+        id,
+        id,
+      );
+      if (affected > 0) {
+        return {
+          success: true,
+          message: 'Deity deleted successfully.',
+        };
+      }
+    } catch (dbErr) {
+      console.warn('[Admin] deleteDeity direct table fallback:', dbErr);
+    }
+
     const setting = await this.prisma.appSetting.findUnique({ where: { key: 'deities' } });
     let deities: any[] = [];
     if (setting && setting.value) {
@@ -4429,5 +4934,253 @@ export class AdminController {
       savedCount,
       message: `Successfully saved ${savedCount} localized records into MariaDB!`,
     };
+  }
+
+  // =========================================================================
+  // LATEST UPDATES & FLASH NOTIFICATION BROADCAST SYSTEM
+  // =========================================================================
+  private async ensureLatestUpdatesTable() {
+    try {
+      await this.prisma.$queryRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS \`latest_updates\` (
+          \`id\` INT NOT NULL AUTO_INCREMENT,
+          \`title\` VARCHAR(200) NOT NULL,
+          \`message\` TEXT NOT NULL,
+          \`category\` VARCHAR(50) NOT NULL DEFAULT 'general',
+          \`target_audience\` VARCHAR(40) NOT NULL DEFAULT 'ALL',
+          \`delivery_channel\` VARCHAR(40) NOT NULL DEFAULT 'BOTH',
+          \`is_flash\` TINYINT(1) NOT NULL DEFAULT 1,
+          \`deep_link_screen\` VARCHAR(100) NULL,
+          \`deep_link_title\` VARCHAR(150) NULL,
+          \`deep_link_url\` VARCHAR(300) NULL,
+          \`sent_count\` INT NOT NULL DEFAULT 0,
+          \`skipped_opt_out_count\` INT NOT NULL DEFAULT 0,
+          \`sent_by_name\` VARCHAR(120) NULL,
+          \`is_active\` TINYINT(1) NOT NULL DEFAULT 1,
+          \`expires_at\` DATETIME NULL,
+          \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (\`id\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+    } catch {}
+  }
+
+  @Get('latest-updates')
+  async getLatestUpdatesHistory(@Query() query: any) {
+    await this.ensureLatestUpdatesTable();
+    const page = Math.max(1, parseInt(query.page || '1', 10));
+    const limit = Math.min(100, Math.max(1, parseInt(query.limit || '20', 10)));
+    const offset = (page - 1) * limit;
+    const search = (query.search || '').trim();
+    const audience = (query.audience || 'ALL_FILTER').trim();
+    const channel = (query.channel || 'ALL_FILTER').trim();
+
+    const conditions: string[] = ['1=1'];
+    const params: any[] = [];
+
+    if (search) {
+      conditions.push('(title LIKE ? OR message LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`);
+    }
+    if (audience && audience !== 'ALL_FILTER') {
+      conditions.push('target_audience = ?');
+      params.push(audience);
+    }
+    if (channel && channel !== 'ALL_FILTER') {
+      conditions.push('delivery_channel = ?');
+      params.push(channel);
+    }
+
+    const whereSql = conditions.join(' AND ');
+    const countRows: any[] = await this.prisma.$queryRawUnsafe(
+      `SELECT COUNT(*) AS cnt FROM \`latest_updates\` WHERE ${whereSql}`,
+      ...params,
+    );
+    const total = Number(countRows?.[0]?.cnt || 0);
+
+    const rows: any[] = await this.prisma.$queryRawUnsafe(
+      `SELECT id, title, message, category, target_audience, delivery_channel, is_flash,
+              deep_link_screen, deep_link_title, deep_link_url, sent_count,
+              skipped_opt_out_count, sent_by_name, is_active, expires_at, created_at
+       FROM \`latest_updates\`
+       WHERE ${whereSql}
+       ORDER BY created_at DESC, id DESC
+       LIMIT ? OFFSET ?`,
+      ...params,
+      limit,
+      offset,
+    );
+
+    const [optedInCount, optedOutCount, activeFlashRows] = await Promise.all([
+      this.prisma.appUser.count({ where: { isDeleted: false, isSuspended: false, devotionalUpdatesEnabled: true } }),
+      this.prisma.appUser.count({ where: { isDeleted: false, isSuspended: false, devotionalUpdatesEnabled: false } }),
+      this.prisma.$queryRawUnsafe(`SELECT COUNT(*) AS cnt FROM \`latest_updates\` WHERE is_active = 1 AND is_flash = 1`) as Promise<any[]>,
+    ]);
+
+    return {
+      success: true,
+      data: (rows || []).map((r: any) => ({
+        id: Number(r.id),
+        title: r.title,
+        message: r.message,
+        category: r.category,
+        targetAudience: r.target_audience,
+        deliveryChannel: r.delivery_channel,
+        isFlash: Boolean(r.is_flash),
+        deepLinkScreen: r.deep_link_screen || '',
+        deepLinkTitle: r.deep_link_title || '',
+        deepLinkUrl: r.deep_link_url || '',
+        sentCount: Number(r.sent_count || 0),
+        skippedOptOutCount: Number(r.skipped_opt_out_count || 0),
+        sentByName: r.sent_by_name || 'Master Admin',
+        isActive: Boolean(r.is_active),
+        expiresAt: r.expires_at,
+        createdAt: r.created_at,
+      })),
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
+      stats: {
+        totalBroadcasts: total,
+        optedInUsers: optedInCount,
+        optedOutUsers: optedOutCount,
+        activeFlashCount: Number(activeFlashRows?.[0]?.cnt || 0),
+      },
+    };
+  }
+
+  @Post('latest-updates')
+  async createAndBroadcastLatestUpdate(@Body() body: any) {
+    await this.ensureLatestUpdatesTable();
+    const title = String(body.title || '').trim();
+    const message = String(body.message || '').trim();
+    const category = String(body.category || 'general').trim() || 'general';
+    const targetAudience = ['ALL', 'CUSTOMERS', 'DHARMA_KARTHAS'].includes(body.targetAudience)
+      ? body.targetAudience
+      : 'ALL';
+    const deliveryChannel = ['BOTH', 'IN_APP', 'FLASH'].includes(body.deliveryChannel)
+      ? body.deliveryChannel
+      : 'BOTH';
+    const isFlash = deliveryChannel === 'FLASH' || deliveryChannel === 'BOTH' ? 1 : 0;
+    const sendInApp = deliveryChannel === 'IN_APP' || deliveryChannel === 'BOTH';
+    const deepLinkScreen = body.deepLinkScreen ? String(body.deepLinkScreen).trim() : null;
+    const deepLinkTitle = body.deepLinkTitle ? String(body.deepLinkTitle).trim() : null;
+    const deepLinkUrl = body.deepLinkUrl ? String(body.deepLinkUrl).trim() : null;
+    const sentByName = body.sentByName ? String(body.sentByName).trim() : 'Master Admin';
+    const expiresAt = body.expiresAt ? new Date(body.expiresAt) : null;
+
+    if (!title || !message) {
+      throw new BadRequestException('Title and message are required.');
+    }
+
+    const allActiveUsers = await this.prisma.appUser.findMany({
+      where: { isDeleted: false, isSuspended: false },
+      select: {
+        id: true,
+        addressLine: true,
+        devotionalUpdatesEnabled: true,
+        _count: { select: { templeMemberships: true } },
+      },
+    });
+
+    const matchingUsers = allActiveUsers.filter((u: any) => {
+      const isDk = Boolean(u.addressLine?.startsWith('DK_META:')) || (u._count?.templeMemberships || 0) > 0;
+      if (targetAudience === 'DHARMA_KARTHAS') return isDk;
+      if (targetAudience === 'CUSTOMERS') return !isDk;
+      return true;
+    });
+
+    const optedInUsers = matchingUsers.filter((u: any) => u.devotionalUpdatesEnabled !== false);
+    const skippedOptOutCount = matchingUsers.length - optedInUsers.length;
+    const sentCount = optedInUsers.length;
+
+    const linkPayload = deepLinkUrl || (deepLinkScreen ? `app://${deepLinkScreen}` : null);
+
+    if (sendInApp && optedInUsers.length > 0) {
+      const customerBatch: any[] = [];
+      const ownerBatch: any[] = [];
+
+      for (const u of optedInUsers) {
+        const isDk = Boolean(u.addressLine?.startsWith('DK_META:')) || (u._count?.templeMemberships || 0) > 0;
+        if (isDk && (targetAudience === 'DHARMA_KARTHAS' || targetAudience === 'ALL')) {
+          ownerBatch.push({
+            userId: u.id,
+            title,
+            message,
+            type: category.toUpperCase(),
+            linkUrl: linkPayload,
+            isRead: false,
+          });
+        }
+        if (!isDk || targetAudience === 'CUSTOMERS') {
+          customerBatch.push({
+            userId: u.id,
+            title,
+            message,
+            category,
+            linkUrl: linkPayload,
+            isRead: false,
+          });
+        }
+      }
+
+      if (customerBatch.length > 0) {
+        await (this.prisma as any).customerNotification.createMany({ data: customerBatch });
+      }
+      if (ownerBatch.length > 0) {
+        await (this.prisma as any).ownerNotification.createMany({ data: ownerBatch });
+      }
+    }
+
+    await this.prisma.$executeRawUnsafe(
+      `INSERT INTO \`latest_updates\`
+        (title, message, category, target_audience, delivery_channel, is_flash,
+         deep_link_screen, deep_link_title, deep_link_url, sent_count, skipped_opt_out_count, sent_by_name, is_active, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      title,
+      message,
+      category,
+      targetAudience,
+      deliveryChannel,
+      isFlash,
+      deepLinkScreen,
+      deepLinkTitle,
+      deepLinkUrl || linkPayload,
+      sentCount,
+      skippedOptOutCount,
+      sentByName,
+      expiresAt,
+    );
+
+    return {
+      success: true,
+      message: `Broadcast sent to ${sentCount} opted-in users (${skippedOptOutCount} opted-out users skipped).`,
+      sentCount,
+      skippedOptOutCount,
+    };
+  }
+
+  @Patch('latest-updates/:id/toggle')
+  async toggleLatestUpdateActive(@Param('id') id: string) {
+    await this.ensureLatestUpdatesTable();
+    const numId = parseInt(id, 10);
+    if (!numId) throw new BadRequestException('Invalid ID');
+    await this.prisma.$executeRawUnsafe(
+      `UPDATE \`latest_updates\` SET is_active = IF(is_active = 1, 0, 1) WHERE id = ?`,
+      numId,
+    );
+    return { success: true, message: 'Broadcast status updated.' };
+  }
+
+  @Delete('latest-updates/:id')
+  async deleteLatestUpdate(@Param('id') id: string) {
+    await this.ensureLatestUpdatesTable();
+    const numId = parseInt(id, 10);
+    if (!numId) throw new BadRequestException('Invalid ID');
+    await this.prisma.$executeRawUnsafe(`DELETE FROM \`latest_updates\` WHERE id = ?`, numId);
+    return { success: true, message: 'Broadcast deleted from history.' };
   }
 }

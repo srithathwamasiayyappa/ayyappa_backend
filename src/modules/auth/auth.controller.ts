@@ -1201,10 +1201,11 @@ export class AuthController {
     profileImageUrl?: string;
     avatarUrl?: string;
     address?: string;
+    devotionalUpdatesEnabled?: boolean;
   }) {
     await this.ensureDatabaseOnline();
 
-    const { userId, phoneNumber, fullName, email, dateOfBirth, gender, rashi, rashiId, nakshatram, nakshatraId, city, state, district, pincode, preferredLang, favoriteDeity, profileImageUrl, avatarUrl, address } = body;
+    const { userId, phoneNumber, fullName, email, dateOfBirth, gender, rashi, rashiId, nakshatram, nakshatraId, city, state, district, pincode, preferredLang, favoriteDeity, profileImageUrl, avatarUrl, address, devotionalUpdatesEnabled } = body;
     const cleanPhone = phoneNumber ? phoneNumber.trim().replace(/[^0-9]/g, '').slice(-10) : undefined;
 
     const existingUser = await this.prisma.appUser.findFirst({
@@ -1309,6 +1310,7 @@ export class AuthController {
         ...(newAddressLine ? { addressLine: newAddressLine } : {}),
         ...(newDistrict ? { district: newDistrict } : {}),
         ...(newState ? { state: newState } : {}),
+        ...(devotionalUpdatesEnabled !== undefined ? { devotionalUpdatesEnabled: Boolean(devotionalUpdatesEnabled) } : {}),
         profileOnboardingStatus: 'COMPLETED',
         profileCompletedAt: new Date(),
       },

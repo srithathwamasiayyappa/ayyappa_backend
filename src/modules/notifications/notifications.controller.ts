@@ -50,6 +50,23 @@ export class NotificationsController {
   }
 
   /**
+   * 1b. GET /api/v1/notifications/flash
+   * Returns latest active flash update ONLY if user has devotionalUpdatesEnabled = true.
+   */
+  @Get('flash')
+  async getFlashUpdate(
+    @Headers() headers: Record<string, string>,
+    @Query() query: any,
+  ) {
+    try {
+      const { userId, role } = await this.notifService.resolveUserAndRole(headers, query);
+      return this.notifService.getActiveFlashForUser(userId, role);
+    } catch {
+      return { success: true, enabled: false, flash: null };
+    }
+  }
+
+  /**
    * 2. GET /api/v1/notifications/unread-count
    * Role-based unread notification count badge.
    * Query params:

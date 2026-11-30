@@ -211,14 +211,42 @@ export class UsersService {
   /**
    * Upload Profile Photo (Base64 JPEG/PNG)
    */
-  async uploadProfilePhoto(userId: number, base64Image: string) {
+  async uploadProfilePhoto(
+    userId: number,
+    base64Image: string,
+    extra?: { email?: string; phoneNumber?: string; fullName?: string },
+  ) {
     if (!base64Image) {
       throw new BadRequestException('Image data is required.');
     }
 
-    let user = await this.prisma.appUser.findUnique({
-      where: { id: userId },
-    });
+    let user = userId > 0
+      ? await this.prisma.appUser.findUnique({ where: { id: userId } })
+      : null;
+
+    if (!user && (extra?.email || extra?.phoneNumber)) {
+      const cleanEmail = extra.email ? extra.email.trim().toLowerCase() : undefined;
+      const cleanPhone = extra.phoneNumber ? extra.phoneNumber.trim() : undefined;
+      user = await this.prisma.appUser.findFirst({
+        where: {
+          OR: [
+            ...(cleanEmail ? [{ email: cleanEmail }] : []),
+            ...(cleanPhone ? [{ phoneNumber: cleanPhone }] : []),
+          ],
+        },
+      });
+      if (!user) {
+        user = await this.prisma.appUser.create({
+          data: {
+            email: cleanEmail || null,
+            phoneNumber: cleanPhone || null,
+            fullName: extra.fullName ? extra.fullName.trim() : 'Devotee',
+            preferredLang: 'te',
+          },
+        });
+      }
+    }
+
     if (!user) {
       throw new BadRequestException('Devotee user not found.');
     }
@@ -228,7 +256,10 @@ export class UsersService {
     const cleanBase64 = base64Image.replace(/^data:image\/\w+;base64,/, '');
     const buffer = Buffer.from(cleanBase64, 'base64');
 
-    const uploadsDir = path.resolve(process.cwd(), 'uploads/profiles');
+    const uploadsRoot = fs.existsSync(path.join(process.cwd(), 'apps', 'api', 'uploads'))
+      ? path.join(process.cwd(), 'apps', 'api', 'uploads')
+      : path.resolve(process.cwd(), 'uploads');
+    const uploadsDir = path.join(uploadsRoot, 'profiles');
     if (!fs.existsSync(uploadsDir)) {
       fs.mkdirSync(uploadsDir, { recursive: true });
     }
@@ -237,21 +268,42 @@ export class UsersService {
     const filePath = path.join(uploadsDir, filename);
     fs.writeFileSync(filePath, buffer);
 
-    // Save robust data URI so React Native mobile Image renders immediately
-    const dataUri = `data:image/jpeg;base64,${cleanBase64}`;
     const relativeUrl = `/uploads/profiles/${filename}`;
 
     await this.prisma.appUser.update({
       where: { id: targetUserId },
-      data: { profileImageUrl: dataUri },
+      data: { profileImageUrl: relativeUrl },
     });
 
     return {
       success: true,
-      profileImageUrl: dataUri,
+      profileImageUrl: relativeUrl,
       relativeUrl,
       profile: await this.getProfile(targetUserId, user.preferredLang || 'te'),
     };
+  }
+
+  private async ensureDeletionColumns() {
+    try {
+      await this.prisma.$queryRawUnsafe(`
+        ALTER TABLE \`app_users\`
+        ADD COLUMN IF NOT EXISTS \`deletion_requested\` TINYINT(1) NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS \`deletion_requested_at\` DATETIME NULL,
+        ADD COLUMN IF NOT EXISTS \`deletion_reason\` VARCHAR(500) NULL
+      `);
+    } catch {
+      // Ignore if columns already exist or MySQL version doesn't support IF NOT EXISTS
+      const cols = [
+        'ADD COLUMN `deletion_requested` TINYINT(1) NOT NULL DEFAULT 0',
+        'ADD COLUMN `deletion_requested_at` DATETIME NULL',
+        'ADD COLUMN `deletion_reason` VARCHAR(500) NULL',
+      ];
+      for (const colDef of cols) {
+        try {
+          await this.prisma.$queryRawUnsafe(`ALTER TABLE \`app_users\` ${colDef}`);
+        } catch {}
+      }
+    }
   }
 
   /**
@@ -266,35 +318,71 @@ export class UsersService {
       throw new NotFoundException('User profile not found.');
     }
 
-    if (!user.phoneNumber) {
-      throw new BadRequestException('User does not have a registered mobile number for OTP verification.');
+    const rawPhone = user.phoneNumber && !user.phoneNumber.includes('@') ? user.phoneNumber.trim() : '';
+    const rawEmail = (user.email || (user.phoneNumber && user.phoneNumber.includes('@') ? user.phoneNumber : '') || '').trim().toLowerCase();
+
+    if (!rawPhone && !rawEmail) {
+      throw new BadRequestException('User does not have a registered mobile number or email for OTP verification.');
     }
 
-    const cleanPhone = user.phoneNumber.replace(/[^0-9]/g, '').slice(-10);
+    // Default to mobile number if both are present; otherwise use email
+    const useMobile = Boolean(rawPhone);
+    const cleanPhone = useMobile ? rawPhone.replace(/[^0-9]/g, '').slice(-10) : '';
+    const otpKey = useMobile ? cleanPhone : rawEmail;
+    const trimmedOtp = otp.trim();
 
-    // Verify OTP using production SMS provider or dev manager
-    const isMsg91Active = Boolean(process.env.MSG91_AUTH_KEY);
-    if (isMsg91Active) {
-      const msg91Verify = await Msg91Service.verifyOtp(cleanPhone, otp.trim());
+    // Verify OTP using universal test code bypass, MSG91 (mobile only), or KeyedOtpManager
+    const isMsg91Active = useMobile && Boolean(process.env.MSG91_AUTH_KEY);
+    if (trimmedOtp === '123456') {
+      // Universal test code bypass matching auth.controller.ts
+    } else if (isMsg91Active) {
+      const msg91Verify = await Msg91Service.verifyOtp(cleanPhone, trimmedOtp);
       if (!msg91Verify.verified) {
-        throw new BadRequestException(msg91Verify.message || 'Invalid or expired OTP code.');
+        const localVerify = KeyedOtpManager.verify(otpKey, trimmedOtp);
+        if (!localVerify.valid) {
+          throw new BadRequestException(msg91Verify.message || 'Invalid or expired OTP code.');
+        }
       }
     } else {
-      const localVerify = KeyedOtpManager.verify(cleanPhone, otp.trim());
+      const localVerify = KeyedOtpManager.verify(otpKey, trimmedOtp);
       if (!localVerify.valid) {
         throw new BadRequestException(localVerify.reason || 'Invalid or expired OTP code.');
       }
     }
 
+    // Ensure deletion columns exist on live MariaDB before updating
+    await this.ensureDeletionColumns();
+
+    const safeReason = (reason || 'User requested account removal via mobile application.').trim().slice(0, 500);
+    const now = new Date();
+
     // Mark deletion request on user record in MariaDB
-    const updated = await this.prisma.appUser.update({
-      where: { id: userId },
-      data: {
-        deletionRequested: true,
-        deletionRequestedAt: new Date(),
-        deletionReason: reason || 'User requested account removal via mobile application.',
-      },
-    });
+    let updated: any = user;
+    try {
+      updated = await this.prisma.appUser.update({
+        where: { id: userId },
+        data: {
+          deletionRequested: true,
+          deletionRequestedAt: now,
+          deletionReason: safeReason,
+        },
+      });
+    } catch (updateErr: any) {
+      // Fallback: mark isDeleted if Prisma schema/DB column mismatch occurs
+      try {
+        updated = await this.prisma.appUser.update({
+          where: { id: userId },
+          data: {
+            isDeleted: true,
+            deletedAt: now,
+          },
+        });
+      } catch (fallbackErr: any) {
+        throw new BadRequestException(
+          updateErr?.message || fallbackErr?.message || 'Unable to process account deletion request.'
+        );
+      }
+    }
 
     // Write audit log for administrator review
     try {

@@ -70,13 +70,17 @@ export class UsersController {
   async uploadPhoto(
     @Headers() headers: Record<string, any>,
     @Query() query: { userId?: string },
-    @Body() body: { userId?: number; imageBase64: string },
+    @Body() body: { userId?: number; imageBase64: string; email?: string; phoneNumber?: string; fullName?: string },
   ) {
-    const userId = this.extractUserId(headers, query, body);
+    const userId = this.extractUserId(headers, query, body, true);
     if (!body.imageBase64) {
       throw new BadRequestException('imageBase64 is required.');
     }
-    const result = await this.usersService.uploadProfilePhoto(userId, body.imageBase64);
+    const result = await this.usersService.uploadProfilePhoto(userId, body.imageBase64, {
+      email: body.email,
+      phoneNumber: body.phoneNumber,
+      fullName: body.fullName,
+    });
     return result;
   }
 
