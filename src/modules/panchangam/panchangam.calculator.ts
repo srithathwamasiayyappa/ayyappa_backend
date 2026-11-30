@@ -188,6 +188,111 @@ export const WEEKDAYS = {
   hi: ['रविवार', 'सोमवार', 'मंगलवार', 'बुधवार', 'गुरुवार', 'शुक्रवार', 'शनिवार'],
 };
 
+export const YOGA_NAMES = {
+  en: [
+    'Vishkambha', 'Priti', 'Ayushman', 'Saubhagya', 'Shobhana', 'Atiganda', 'Sukarma', 'Dhriti',
+    'Shoola', 'Ganda', 'Vriddhi', 'Dhruva', 'Vyaghata', 'Harshana', 'Vajra', 'Siddhi',
+    'Vyatipata', 'Variyan', 'Parigha', 'Shiva', 'Siddha', 'Sadhya', 'Shubha', 'Shukla',
+    'Brahma', 'Indra', 'Vaidhriti'
+  ],
+  te: [
+    'విష్కంభం', 'ప్రీతి', 'ఆయుష్మాన్', 'సౌభాగ్యం', 'శోభనం', 'అతిగండం', 'సుకర్మ', 'ధృతి',
+    'శూలం', 'గండం', 'వృద్ధి', 'ధ్రువం', 'వ్యాఘాతం', 'హర్షణం', 'వజ్రం', 'సిద్ధి',
+    'వ్యతీపాతం', 'వరియాన్', 'పరిఘం', 'శివం', 'సిద్ధ', 'సాధ్యం', 'శుభం', 'శుక్లం',
+    'బ్రహ్మం', 'ఐంద్రం', 'వైధృతి'
+  ],
+  kn: [
+    'ವಿಷ್ಕಂಭ', 'ಪ್ರೀತಿ', 'ಆಯುಷ್ಮಾನ್', 'ಸೌಭಾಗ್ಯ', 'ಶೋಭನ', 'ಅತಿಗಂಡ', 'ಸುಕರ್ಮ', 'ಧೃತಿ',
+    'ಶೂಲ', 'ಗಂಡ', 'ವೃದ್ಧಿ', 'ಧ್ರುವ', 'ವ್ಯಾಘಾತ', 'ಹರ್ಷಣ', 'ವಜ್ರ', 'ಸಿದ್ಧಿ',
+    'ವ್ಯತೀಪಾತ', 'ವರೀಯಾನ್', 'ಪರಿಘ', 'ಶಿವ', 'ಸಿದ್ಧ', 'ಸಾಧ್ಯ', 'ಶುಭ', 'ಶುಕ್ಲ',
+    'ಬ್ರಹ್ಮ', 'ಐಂದ್ರ', 'ವೈಧೃತಿ'
+  ],
+  ta: [
+    'விஷ்கம்பம்', 'ப்ரீதி', 'ஆயுஷ்மான்', 'சௌபாக்யம்', 'சோபனம்', 'அதிகண்டம்', 'சுகர்மம்', 'த்ருதி',
+    'சூலம்', 'கண்டம்', 'விருத்தி', 'துருவம்', 'வியாகாதம்', 'ஹர்ஷணம்', 'வஜ்ரம்', 'சித்தி',
+    'வியதீபாதம்', 'வரீயான்', 'பரிகம்', 'சிவம்', 'சித்த', 'சாத்தியம்', 'சுபம்', 'சுக்லம்',
+    'பிரம்action', 'ஐந்திரம்', 'வைதிருதி'
+  ],
+  hi: [
+    'विष्कम्भ', 'प्रीति', 'आयुष्मान', 'सौभाग्य', 'शोभन', 'अतिगण्ड', 'सुकर्मा', 'धृति',
+    'शूल', 'गण्ड', 'वृद्धि', 'ध्रुव', 'व्याघात', 'हर्षण', 'वज्र', 'सिद्धि',
+    'व्यतीपात', 'वरीयान्', 'परिघ', 'शिव', 'सिद्ध', 'साध्य', 'शुभ', 'शुक्ल',
+    'ब्रह्म', 'इन्द्र', 'वैधृति'
+  ]
+};
+
+export const KARANA_NAMES = {
+  en: ['Kintughna', 'Bava', 'Balava', 'Kaulava', 'Taitila', 'Gara', 'Vanija', 'Vishti', 'Shakuni', 'Chatushpada', 'Naga'],
+  te: ['కింస్తుఘ్నం', 'బవ', 'బాలవ', 'కౌలవ', 'తైతిల', 'గర', 'వణిజ', 'విష్టి', 'శకుని', 'చతుష్పాద', 'నాగ'],
+  kn: ['ಕಿಂಸ್ತುಘ್ನ', 'ಬವ', 'ಬಾಲವ', 'ಕೌಲವ', 'ತೈತಿಲ', 'ಗರ', 'ವಣಿಜ', 'ವಿಷ್ಟಿ', 'ಶಕುನಿ', 'ಚತುಷ್ಪಾದ', 'ನಾಗ'],
+  ta: ['கிம்துக்கினம்', 'பவம்', 'பாலவம்', 'கௌலவம்', 'சைதுளை', 'கரசை', 'வனசை', 'பத்திரை', 'சகுனி', 'சதுஷ்பாதம்', 'நாகவம்'],
+  hi: ['किंस्तुघ्न', 'बव', 'बालव', 'कौलव', 'तैतिल', 'गर', 'वणिज', 'विष्टि', 'शकुनि', 'चतुष्पाद', 'नाग']
+};
+
+export const UNTIL_LABELS = {
+  te: 'వరకు',
+  kn: 'ವರೆಗೆ',
+  en: 'till',
+  ta: 'வரை',
+  hi: 'तक',
+};
+
+export const SACRED_GUIDANCE_TITLES = {
+  te: "నేటి పవిత్ర మార్గదర్శనం",
+  kn: "ಇಂದಿನ ಪವಿತ್ರ ಮಾರ್ಗದರ್ಶನ",
+  en: "Today's Sacred Guidance",
+  ta: "இன்றைய புனித வழிகாட்டல்",
+  hi: "आज का पवित्र मार्गदर्शन",
+};
+
+export const SACRED_GUIDANCES = {
+  en: [
+    "Auspicious for Surya Namaskara, Aditya Hrudaya & Health Blessings",
+    "Auspicious for Deeparadhana, Temple Seva & Chanting",
+    "Auspicious for Mangala Deepam, Hanuman & Subrahmanya Pooja",
+    "Auspicious for Ganapathi Homam, Budha Graha & Navagraha Prayers",
+    "Auspicious for Guru Pooja, Temple Darshanam & Sacred Japa",
+    "Auspicious for Sri Lakshmi Pooja, Vilakku Pooja & Lalitha Sahasranama",
+    "Auspicious for Shani Shanti, Ayyappa Bhajana & Thila Deepam",
+  ],
+  te: [
+    "సూర్య నమస్కారాలు, ఆదిత్య హృదయ పారాయణ & ఆరోగ్య ప్రాప్తికి శుభప్రదం",
+    "దీపారాధన, ఆలయ సేవ & జప నామ సంకీర్తనకు అత్యంత శుభప్రదం",
+    "మంగళ దీపం, హనుమాన్ & సుబ్రహ్మణ్య స్వామి పూజకు శుభప్రదం",
+    "గణపతి హోమం, బుధ గ్రహ & నవగ్రహ ప్రార్థనకు శుభప్రదం",
+    "గురు పూజ, ఆలయ దర్శనం & పవిత్ర జపానికి ప్రశస్తమైన సమయం",
+    "శ్రీ లక్ష్మీ పూజ, విళక్కు పూజ & లలితా సహస్రనామ పారాయణకు శుభకరం",
+    "శని శాంతి, అయ్యప్ప భజన & నువ్వుల నూనె దీపారాధనకు అత్యంత శుభం",
+  ],
+  kn: [
+    "ಸೂರ್ಯ ನಮಸ್ಕಾರ, ಆದಿತ್ಯ ಹೃದಯ ಪಾರಾಯಣಕ್ಕೆ ಶುಭದಿನ",
+    "ದೀಪಾರಾಧನೆ, ದೇವಾಲಯ ಸೇವೆ ಮತ್ತು ಜಪಕ್ಕೆ ಅತ್ಯಂತ ಮಂಗಳಕರ",
+    "ಮಂಗಳ ದೀಪ, ಹನುಮಾನ್ ಮತ್ತು ಸುಬ್ರಹ್ಮಣ್ಯ ಸ್ವಾಮಿ ಪೂಜೆಗೆ ಶುಭ",
+    "ಗಣಪತಿ ಹೋಮ, ಬುಧ ಗ್ರಹ ಮತ್ತು ನವಗ್ರಹ ಪ್ರಾರ್ಥನೆಗೆ ಪ್ರಶಸ್ತ",
+    "ಗುರು ಪೂಜೆ, ದೇವಾಲಯ ದರ್ಶನ ಮತ್ತು ಜಪ ಧ್ಯಾನಕ್ಕೆ ಪ್ರಶಸ್ತ ಸಮಯ",
+    "ಶ್ರೀ ಲಕ್ಷ್ಮೀ ಪೂಜೆ, ವಿಳಕ್ಕು ಪೂಜೆ ಮತ್ತು ಲಲಿತಾ ಸಹಸ್ರನಾಮಕ್ಕೆ ಶುಭ",
+    "ಶನಿ ಶಾಂತಿ, ಅಯ್ಯಪ್ಪ ಭಜನೆ ಮತ್ತು ಎಳ್ಳೆಣ್ಣೆ ದೀಪಾರಾಧನೆಗೆ ಮಂಗಳಕರ",
+  ],
+  ta: [
+    "சூரிய நமஸ்காரம், ஆதித்ய ஹிருதய பாராயணத்திற்கு நன்னாள்",
+    "தீபாராதனை, கோயில் சேவை மற்றும் ஜபத்திற்கு மிகவும் மங்கலகரமானது",
+    "மங்கள தீபம், அனுமன் மற்றும் சுப்பிரமணியர் பூஜைக்கு உகந்தது",
+    "கணபதி ஹோமம் மற்றும் நவக்கிரக பிரார்த்தனைக்கு சிறந்தது",
+    "குரு பூஜை, கோயில் தரிசனம் மற்றும் புனித ஜபத்திற்கு உகந்த நேரம்",
+    "ஸ்ரீ லக்ஷ்மி பூஜை, விளக்கு பூஜை மற்றும் லலிதா சகஸ்ரநாமத்திற்கு நன்று",
+    "சனி சாந்தி, ஐயப்ப பஜனை மற்றும் எள் தீப வழிபாட்டிற்கு உகந்தது",
+  ],
+  hi: [
+    "सूर्य नमस्कार, आदित्य हृदय पाठ एवं आरोग्य के लिए शुभ",
+    "दीपाराधना, मंदिर सेवा एवं नाम संकीर्तन हेतु अत्यंत शुभ",
+    "मंगल दीप, हनुमान जी एवं सुब्रह्मण्य पूजा हेतु प्रशस्त",
+    "गणपति हवन, नवग्रह पूजा एवं प्रार्थना हेतु शुभ समय",
+    "गुरु पूजा, मंदिर दर्शन एवं पवित्र जप के लिए मंगलकारी",
+    "श्री लक्ष्मी पूजा, दीप पूजा एवं ललिता सहस्रनाम पाठ हेतु शुभ",
+    "शनि शांति, अय्यप्पा भजन एवं तिल दीपदान हेतु अत्यंत शुभ",
+  ]
+};
+
 export class PanchangamCalculator {
   /**
    * High-Precision Astronomical Longitudes using Jean Meeus Chapter 47 (Lunar) & Chapter 25 (Solar)
@@ -232,7 +337,22 @@ export class PanchangamCalculator {
     const tithiIndex = Math.floor(tithiAngle / 12) % 30;
     const nakshatraIndex = Math.floor(siderealMoon / (360 / 27)) % 27;
 
-    return { sunLon, moonLon, siderealSun, siderealMoon, tithiIndex, nakshatraIndex, tithiAngle };
+    const yogaAngle = (siderealSun + siderealMoon + 3600) % 360;
+    const yogaIndex = Math.floor(yogaAngle / (360 / 27)) % 27;
+
+    const halfTithi = Math.floor(tithiAngle / 6) % 60;
+    let karanaIndex = 0;
+    if (halfTithi === 0) {
+      karanaIndex = 0; // Kintughna
+    } else if (halfTithi >= 57) {
+      if (halfTithi === 57) karanaIndex = 8; // Shakuni
+      else if (halfTithi === 58) karanaIndex = 9; // Chatushpada
+      else karanaIndex = 10; // Naga
+    } else {
+      karanaIndex = ((halfTithi - 1) % 7) + 1; // 1: Bava, 2: Balava, 3: Kaulava, 4: Taitila, 5: Gara, 6: Vanija, 7: Vishti
+    }
+
+    return { sunLon, moonLon, siderealSun, siderealMoon, tithiIndex, nakshatraIndex, tithiAngle, yogaIndex, karanaIndex };
   }
 
   public static findTithiEnd(baseDate: Date): Date {
@@ -383,6 +503,22 @@ export class PanchangamCalculator {
       hi: 'श्री पराभव नाम संवत्सर',
     };
 
+    const liveYogaName = YOGA_NAMES[l][liveElements.yogaIndex];
+    const liveKaranaName = KARANA_NAMES[l][liveElements.karanaIndex];
+
+    const dayDuration = sunTimes.sunset.getTime() - sunTimes.sunrise.getTime();
+    const muhurta = dayDuration / 15;
+    const abhijitStart = new Date(sunTimes.sunrise.getTime() + 7 * muhurta);
+    const abhijitEnd = new Date(sunTimes.sunrise.getTime() + 8 * muhurta);
+    const abhijitMuhurtam = `${this.formatTime(abhijitStart)} – ${this.formatTime(abhijitEnd)}`;
+
+    const daysShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const formattedDate = `${daysShort[targetDate.getDay()]}, ${dayNumber} ${monthText} ${targetDate.getFullYear()}`;
+    const untilLabel = UNTIL_LABELS[l] || 'till';
+
+    const sacredGuidanceTitle = SACRED_GUIDANCE_TITLES[l] || "Today's Sacred Guidance";
+    const sacredGuidance = SACRED_GUIDANCES[l]?.[dayOfWeek] || SACRED_GUIDANCES.en[dayOfWeek];
+
     let localizedCityName = city.name;
     if (l === 'te') localizedCityName = city.nameTe;
     else if (l === 'kn') localizedCityName = city.nameKn;
@@ -393,6 +529,7 @@ export class PanchangamCalculator {
       isoDate,
       dayNumber,
       monthText,
+      formattedDate,
       year: targetDate.getFullYear(),
       city: city.name,
       cityNameLocalized: localizedCityName,
@@ -400,12 +537,17 @@ export class PanchangamCalculator {
       samvatsaram: samvatsaramNames[l],
       maasa: maasaName,
       paksham: pakshamName,
+      samvatsaraSummary: `${samvatsaramNames[l]} • ${maasaName} • ${pakshamName}`,
       tithi: activeTithiName,
       tithiEndTime: this.formatTime(liveTithiEnd),
+      tithiEndTimeFormatted: `${untilLabel} ${this.formatTime(liveTithiEnd)}`,
       nextTithi: nextTithiName,
       nakshatram: activeNakshatraName,
       nakshatraEndTime: this.formatTime(liveNakshatraEnd),
+      nakshatraEndTimeFormatted: `${untilLabel} ${this.formatTime(liveNakshatraEnd)}`,
       nextNakshatram: nextNakshatraName,
+      yoga: liveYogaName,
+      karana: liveKaranaName,
       sunriseTithi: sunriseTithiName,
       sunriseTithiEndTime: this.formatTime(sunriseTithiEnd),
       postSunriseTithi: postSunriseTithiName,
@@ -414,9 +556,16 @@ export class PanchangamCalculator {
       postSunriseNakshatra: postSunriseNakshatraName,
       sunrise: this.formatTime(sunTimes.sunrise),
       sunset: this.formatTime(sunTimes.sunset),
+      abhijitMuhurtam,
+      abhijitMuhurtamSubtext: l === 'te' 
+        ? 'సకల కార్యసిద్ధికి, పూజలు & ప్రార్థనలకు అత్యంత శుభప్రదం' 
+        : (l === 'kn' ? 'ಎಲ್ಲಾ ಶುಭ ಕಾರ್ಯಗಳಿಗೆ, ಪೂಜೆಗಳಿಗೆ ಅತ್ಯಂತ ಮಂಗಳಕರ' : 'Highly auspicious for all beginnings, prayers & rituals'),
       rahuKalam: inauspicious.rahuKalam,
       yamagandam: inauspicious.yamagandam,
       gulikaKalam: inauspicious.gulikaKalam,
+      todaySpecialTitle: sacredGuidanceTitle,
+      todaySpecial: sacredGuidance,
+      untilLabel,
       timezone: city.timezone,
     };
   }

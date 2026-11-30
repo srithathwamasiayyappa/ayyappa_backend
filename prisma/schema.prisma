@@ -196,6 +196,9 @@ model ContentCategory {
   isAudio      Boolean              @default(false) @map("is_audio")
   isArchived   Boolean              @default(false) @map("is_archived")
   parentId     Int?                 @map("parent_id")
+  icon         String?              @db.VarChar(100)
+  image        String?              @db.VarChar(500)
+  artwork      String?              @db.VarChar(500)
   createdAt    DateTime             @default(now()) @map("created_at")
   updatedAt    DateTime             @updatedAt @map("updated_at")
 
@@ -203,6 +206,7 @@ model ContentCategory {
   subcategories ContentCategory[]   @relation("CategoryHierarchy")
 
   translations ContentTranslation[]
+  contentTypes DevotionalContentType[]
   devotionalContents DevotionalContent[]
 
   @@map("content_categories")
@@ -222,6 +226,81 @@ model ContentTranslation {
 
   @@unique([categoryId, languageId])
   @@map("content_translations")
+}
+
+model DevotionalContentType {
+  id           Int              @id @default(autoincrement())
+  categoryId   Int              @map("category_id")
+  slug         String           @unique @db.VarChar(100)
+  name         String           @db.VarChar(150)
+  nameTe       String?          @map("name_te") @db.VarChar(200)
+  nameKn       String?          @map("name_kn") @db.VarChar(200)
+  nameTa       String?          @map("name_ta") @db.VarChar(200)
+  nameHi       String?          @map("name_hi") @db.VarChar(200)
+  description  String?          @db.Text
+  displayOrder Int              @default(0) @map("display_order")
+  isActive     Boolean          @default(true) @map("is_active")
+  createdAt    DateTime         @default(now()) @map("created_at")
+  updatedAt    DateTime         @updatedAt @map("updated_at")
+
+  category     ContentCategory  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  contents     DevotionalContent[]
+
+  @@map("devotional_content_types")
+}
+
+model Deity {
+  id           Int                      @id @default(autoincrement())
+  slug         String                   @unique @db.VarChar(100)
+  name         String                   @db.VarChar(200)
+  nameTe       String?                  @map("name_te") @db.VarChar(200)
+  nameKn       String?                  @map("name_kn") @db.VarChar(200)
+  nameTa       String?                  @map("name_ta") @db.VarChar(200)
+  nameHi       String?                  @map("name_hi") @db.VarChar(200)
+  description  String?                  @db.Text
+  imageUrl     String?                  @map("image_url") @db.VarChar(500)
+  displayOrder Int                      @default(0) @map("display_order")
+  isActive     Boolean                  @default(true) @map("is_active")
+  createdAt    DateTime                 @default(now()) @map("created_at")
+  updatedAt    DateTime                 @updatedAt @map("updated_at")
+
+  forms        DeityForm[]
+  contents     DevotionalContentDeity[]
+
+  @@map("deities")
+}
+
+model DeityForm {
+  id           Int      @id @default(autoincrement())
+  deityId      Int      @map("deity_id")
+  slug         String   @unique @db.VarChar(100)
+  name         String   @db.VarChar(200)
+  nameTe       String?  @map("name_te") @db.VarChar(200)
+  nameKn       String?  @map("name_kn") @db.VarChar(200)
+  nameTa       String?  @map("name_ta") @db.VarChar(200)
+  nameHi       String?  @map("name_hi") @db.VarChar(200)
+  description  String?  @db.Text
+  imageUrl     String?  @map("image_url") @db.VarChar(500)
+  displayOrder Int      @default(0) @map("display_order")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  deity        Deity    @relation(fields: [deityId], references: [id], onDelete: Cascade)
+
+  @@map("deity_forms")
+}
+
+model DevotionalContentDeity {
+  id                  Int               @id @default(autoincrement())
+  devotionalContentId Int               @map("devotional_content_id")
+  deityId             Int               @map("deity_id")
+
+  devotionalContent   DevotionalContent @relation(fields: [devotionalContentId], references: [id], onDelete: Cascade)
+  deity               Deity             @relation(fields: [deityId], references: [id], onDelete: Cascade)
+
+  @@unique([devotionalContentId, deityId])
+  @@map("devotional_content_deities")
 }
 
 model MediaAsset {
@@ -253,18 +332,31 @@ model AudioTrack {
 }
 
 model DevotionalContent {
-  id           Int             @id @default(autoincrement())
-  categoryId   Int             @map("category_id")
-  slug         String          @db.VarChar(100)
-  title        String          @db.VarChar(255)
-  sacredText   String?         @map("sacred_text") @db.Text
-  meaning      String?         @db.Text
-  displayOrder Int             @default(0) @map("display_order")
-  isPublished  Boolean         @default(true) @map("is_published")
-  createdAt    DateTime        @default(now()) @map("created_at")
-  updatedAt    DateTime        @updatedAt @map("updated_at")
+  id            Int                      @id @default(autoincrement())
+  categoryId    Int                      @map("category_id")
+  subcategoryId Int?                     @map("subcategory_id")
+  contentTypeId Int?                     @map("content_type_id")
+  slug          String                   @db.VarChar(100)
+  title         String                   @db.VarChar(255)
+  sacredText    String?                  @map("sacred_text") @db.Text
+  meaning       String?                  @db.Text
+  lyrics        String?                  @db.Text
+  author        String?                  @db.VarChar(200)
+  singer        String?                  @db.VarChar(200)
+  duration      String?                  @db.VarChar(50)
+  featuredImage String?                  @map("featured_image") @db.VarChar(500)
+  audioUrl      String?                  @map("audio_url") @db.VarChar(500)
+  videoUrl      String?                  @map("video_url") @db.VarChar(500)
+  instructions  String?                  @db.Text
+  benefits      String?                  @db.Text
+  displayOrder  Int                      @default(0) @map("display_order")
+  isPublished   Boolean                  @default(true) @map("is_published")
+  createdAt     DateTime                 @default(now()) @map("created_at")
+  updatedAt     DateTime                 @updatedAt @map("updated_at")
 
-  category     ContentCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  category      ContentCategory          @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  contentType   DevotionalContentType?   @relation(fields: [contentTypeId], references: [id], onDelete: SetNull)
+  deities       DevotionalContentDeity[]
 
   @@map("devotional_contents")
 }

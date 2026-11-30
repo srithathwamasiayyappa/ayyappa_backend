@@ -3,70 +3,59 @@ import { PrismaService } from '../../database/prisma.service';
 
 const SERVICE_LOCALIZATIONS: Record<string, Record<string, { title: string; sub: string }>> = {
   te: {
-    pooja: { title: 'పూజా విధానము', sub: 'దశలవారీగా పవిత్ర పూజా విధానాలు' },
-    stotras: { title: 'దివ్య స్తోత్రాలు', sub: 'పవిత్ర స్తోత్రాలు & కవచాలు' },
-    slokas: { title: 'నిత్య శ్లోకాలు', sub: 'ధ్యానం & ప్రార్థన శ్లోకాలు' },
-    bhajans: { title: 'భజనలు & కీర్తనలు', sub: 'భక్తి కీర్తనలు & గీతాలు' },
-    darshan: { title: 'ప్రత్యక్ష దర్శనం', sub: 'నిత్య ఆలయ ప్రత్యక్ష ప్రసారాలు' },
-    panchangam: { title: 'పంచాంగం', sub: 'శుభ సమయాలు & ముహూర్తాలు' },
-    festivals: { title: 'ఆలయ ఉత్సవాలు', sub: 'వార్షిక ఉత్సవాలు & వేడుకలు' },
-    temples: { title: 'పుణ్యక్షేత్రాలు', sub: 'ప్రసిద్ధ క్షేత్రాలు & దర్శనీయ స్థలాలు' },
-    annadanam: { title: 'అన్నదాన సేవ', sub: 'నిత్యాన్నదానం & సమర్పణ' },
+    pooja: { title: 'పూజా విధానం', sub: 'దశలవారీగా పవిత్ర పూజా విధానాలు, సామగ్రి, మంత్రములు & నియమాలు' },
+    stotras: { title: 'దివ్య స్తోత్రాలు', sub: 'పవిత్ర స్తోత్రాలు, అష్టకములు, కవచములు & సహస్రనామములు' },
+    slokas: { title: 'నిత్య శ్లోకాలు', sub: 'దైనందిన ప్రార్థనలు, పవిత్ర శ్లోకములు, గురు వందనం & శాంతి మంత్రములు' },
+    songs: { title: 'భజనలు & కీర్తనలు', sub: 'సంప్రదాయ భజనలు, అన్నమయ్య, త్యాగరాజు, రామదాసు కీర్తనలు & దివ్య హారతులు' },
+    bhajans: { title: 'భజనలు & కీర్తనలు', sub: 'సంప్రదాయ భజనలు, అన్నమయ్య, త్యాగరాజు, రామదాసు కీర్తనలు & దివ్య హారతులు' },
+    'pooja-vidhanam': { title: 'పూజా విధానం', sub: 'దశలవారీగా పవిత్ర పూజా విధానాలు, సామగ్రి, మంత్రములు & నియమాలు' },
+    'divine-stotras': { title: 'దివ్య స్తోత్రాలు', sub: 'పవిత్ర స్తోత్రాలు, అష్టకములు, కవచములు & సహస్రనామములు' },
+    'daily-slokas': { title: 'నిత్య శ్లోకాలు', sub: 'దైనందిన ప్రార్థనలు, పవిత్ర శ్లోకములు, గురు వందనం & శాంతి మంత్రములు' },
+    'bhajans-songs': { title: 'భజనలు & కీర్తనలు', sub: 'సంప్రదాయ భజనలు, అన్నమయ్య, త్యాగరాజు, రామదాసు కీర్తనలు & దివ్య హారతులు' },
   },
   kn: {
-    pooja: { title: 'ಪೂಜಾ ವಿಧಾನ', sub: 'ಹಂತ-ಹಂತದ ಪವಿತ್ರ ವಿಧಿವಿಧಾನಗಳು' },
-    stotras: { title: 'ದಿವ್ಯ ಸ್ತೋತ್ರಗಳು', sub: 'ಪವಿತ್ರ ಸ್ತೋತ್ರಗಳು & ಕವಚಗಳು' },
-    slokas: { title: 'ನಿತ್ಯ ಶ್ಲೋಕಗಳು', sub: 'ಧ್ಯಾನ & ಪ್ರಾರ್ಥನಾ ಶ್ಲೋಕಗಳು' },
-    bhajans: { title: 'ಭಜನೆಗಳು & ಕೀರ್ತನೆಗಳು', sub: 'ಭಕ್ತಿ ಗೀತೆಗಳು & ಸಂಕೀರ್ತನೆ' },
-    darshan: { title: 'ಲೈವ್ ದರ್ಶನ', sub: 'ದೈನಂದಿನ ದೇವಾಲಯ ನೇರಪ್ರಸಾರ' },
-    panchangam: { title: 'ಪಂಚಾಂಗ', sub: 'ಶುಭ ಮುಹೂರ್ತಗಳು & ತಿಥಿಗಳು' },
-    festivals: { title: 'ದೇವಾಲಯ ಉತ್ಸವಗಳು', sub: 'ವಾರ್ಷಿಕ ಹಬ್ಬಗಳು & ಆಚರಣೆಗಳು' },
-    temples: { title: 'ಪುಣ್ಯಕ್ಷೇತ್ರಗಳು', sub: 'ಪವಿತ್ರ ದೇವಾಲಯಗಳು & ಯಾತ್ರೆಗಳು' },
-    annadanam: { title: 'ಅನ್ನದಾನ ಸೇವೆ', sub: 'ಅನ್ನದಾನ ಅರ್ಪಣೆ & ಸೇವೆ' },
+    pooja: { title: 'ಪೂಜಾ ವಿಧಾನ', sub: 'ಹಂತ-ಹಂತದ ಪವಿತ್ರ ವಿಧಿವಿಧಾನಗಳು, ಮಂತ್ರಗಳು & ಪೂಜಾ ನಿಯಮಗಳು' },
+    stotras: { title: 'ದಿವ್ಯ ಸ್ತೋತ್ರಗಳು', sub: 'ಪವಿತ್ರ ಸ್ತೋತ್ರಗಳು, ಅಷ್ಟಕಗಳು, ಕವಚಗಳು & ಸಹಸ್ರನಾಮಗಳು' },
+    slokas: { title: 'ನಿತ್ಯ ಶ್ಲೋಕಗಳು', sub: 'ದೈನಂದಿನ ಪ್ರಾರ್ಥನೆಗಳು, ಪವಿತ್ರ ಶ್ಲೋಕಗಳು, ಗುರು ವಂದನೆ & ಶಾಂತಿ ಮಂತ್ರಗಳು' },
+    songs: { title: 'ಭಜನೆಗಳು & ಕೀರ್ತನೆಗಳು', sub: 'ಸಾಂಪ್ರದಾಯಿಕ ಭಜನೆಗಳು, ಕೀರ್ತನೆಗಳು, ಭಕ್ತಿಗೀತೆಗಳು & ಮಂಗಳಾರತಿ' },
+    bhajans: { title: 'ಭಜನೆಗಳು & ಕೀರ್ತನೆಗಳು', sub: 'ಸಾಂಪ್ರದಾಯಿಕ ಭಜನೆಗಳು, ಕೀರ್ತನೆಗಳು, ಭಕ್ತಿಗೀತೆಗಳು & ಮಂಗಳಾರತಿ' },
+    'pooja-vidhanam': { title: 'ಪೂಜಾ ವಿಧಾನ', sub: 'ಹಂತ-ಹಂತದ ಪವಿತ್ರ ವಿಧಿವಿಧಾನಗಳು, ಮಂತ್ರಗಳು & ಪೂಜಾ ನಿಯಮಗಳು' },
+    'divine-stotras': { title: 'ದಿವ್ಯ ಸ್ತೋತ್ರಗಳು', sub: 'ಪವಿತ್ರ ಸ್ತೋತ್ರಗಳು, ಅಷ್ಟಕಗಳು, ಕವಚಗಳು & ಸಹಸ್ರನಾಮಗಳು' },
+    'daily-slokas': { title: 'ನಿತ್ಯ ಶ್ಲೋಕಗಳು', sub: 'ದೈನಂದಿನ ಪ್ರಾರ್ಥನೆಗಳು, ಪವಿತ್ರ ಶ್ಲೋಕಗಳು, ಗುರು ವಂದನೆ & ಶಾಂತಿ ಮಂತ್ರಗಳು' },
+    'bhajans-songs': { title: 'ಭಜನೆಗಳು & ಕೀರ್ತನೆಗಳು', sub: 'ಸಾಂಪ್ರದಾಯಿಕ ಭಜನೆಗಳು, ಕೀರ್ತನೆಗಳು, ಭಕ್ತಿಗೀತೆಗಳು & ಮಂಗಳಾರತಿ' },
   },
   ta: {
-    pooja: { title: 'பூஜா விதானம்', sub: 'படிப்படியான புனித வழிபாட்டு முறைகள்' },
-    stotras: { title: 'திவ்ய ஸ்தோத்திரங்கள்', sub: 'புனித துதிகள் & கவசங்கள்' },
-    slokas: { title: 'நித்ய ஸ்லோகங்கள்', sub: 'தியானம் & பிரார்த்தனை சுலோகங்கள்' },
-    bhajans: { title: 'பஜனைகள் & பாடல்கள்', sub: 'பக்திப் பாடல்கள் & கீர்த்தனைகள்' },
-    darshan: { title: 'நேரலை தரிசனம்', sub: 'தினசரி கோயில் நேரலை ஒளிபரப்பு' },
-    panchangam: { title: 'பஞ்சாங்கம்', sub: 'சுப நேரங்கள் & திதிகள்' },
-    festivals: { title: 'திருவிழாக்கள்', sub: 'ஆண்டு திருவிழாக்கள் & கொண்டாட்டங்கள்' },
-    temples: { title: 'புண்ணிய தலங்கள்', sub: 'புனித கோயில்கள் & யாத்திரைகள்' },
-    annadanam: { title: 'அன்னதான சேவை', sub: 'அன்னதான அர்ப்பணிப்பு & சேவை' },
+    pooja: { title: 'பூஜா விதானம்', sub: 'படிப்படியான புனித வழிபாட்டு முறைகள், மந்திரங்கள் & பூஜா நெறிகள்' },
+    stotras: { title: 'திவ்ய ஸ்தோத்திரங்கள்', sub: 'புனித ஸ்தோத்திரங்கள், அஷ்டகங்கள், கவசங்கள் & சகஸ்ரநாமங்கள்' },
+    slokas: { title: 'நித்ய ஸ்லோகங்கள்', sub: 'தினசரி பிரார்த்தனைகள், புனித சுலோகங்கள், குரு வந்தனம் & சாந்தி மந்திரங்கள்' },
+    songs: { title: 'பஜனைகள் & பாடல்கள்', sub: 'பாரம்பரிய பஜனைகள், கீர்த்தனைகள், பக்திப் பாடல்கள் & ஆரத்திகள்' },
+    bhajans: { title: 'பஜனைகள் & பாடல்கள்', sub: 'பாரம்பரிய பஜனைகள், கீர்த்தனைகள், பக்திப் பாடல்கள் & ஆரத்திகள்' },
+    'pooja-vidhanam': { title: 'பூஜா விதானம்', sub: 'படிப்படியான புனித வழிபாட்டு முறைகள், மந்திரங்கள் & பூஜா நெறிகள்' },
+    'divine-stotras': { title: 'திவ்ய ஸ்தோத்திரங்கள்', sub: 'புனித ஸ்தோத்திரங்கள், அஷ்டகங்கள், கவசங்கள் & சகஸ்ரநாமங்கள்' },
+    'daily-slokas': { title: 'நித்ய ஸ்லோகங்கள்', sub: 'தினசரி பிரார்த்தனைகள், புனித சுலோகங்கள், குரு வந்தனம் & சாந்தி மந்திரங்கள்' },
+    'bhajans-songs': { title: 'பஜனைகள் & பாடல்கள்', sub: 'பாரம்பரிய பஜனைகள், கீர்த்தனைகள், பக்திப் பாடல்கள் & ஆரத்திகள்' },
   },
   hi: {
-    pooja: { title: 'पूजा विधान', sub: 'चरणबद्ध पवित्र अनुष्ठान एवं पूजा' },
-    stotras: { title: 'दिव्य स्तोत्र', sub: 'पवित्र स्तोत्र एवं मंत्र' },
-    slokas: { title: 'नित्य श्लोक', sub: 'ध्यान एवं प्रार्थना श्लोक' },
-    bhajans: { title: 'भजन एवं कीर्तन', sub: 'भक्ति संगीत एवं आरतियां' },
-    darshan: { title: 'लाइव दर्शन', sub: 'दैनिक मंदिर लाइव प्रसारण' },
-    panchangam: { title: 'पंचांग', sub: 'शुभ मुहूर्त एवं तिथियां' },
-    festivals: { title: 'मंदिर उत्सव', sub: 'वार्षिक उत्सव एवं पर्व' },
-    temples: { title: 'पुण्य क्षेत्र व मंदिर', sub: 'पवित्र तीर्थ स्थल एवं धाम' },
-    annadanam: { title: 'अन्नदान सेवा', sub: 'भोजन सेवा एवं दान' },
-  },
-  ml: {
-    pooja: { title: 'പൂജാ വിധി', sub: 'ഘട്ടം ഘട്ടമായുള്ള വിശുദ്ധ കർമ്മങ്ങൾ' },
-    stotras: { title: 'ദിവ്യ സ്തോത്രങ്ങൾ', sub: 'വിശുദ്ധ സ്തോത്രങ്ങൾ & കീർത്തനങ്ങൾ' },
-    slokas: { title: 'നിത്യ ശ്ലോകങ്ങൾ', sub: 'പ്രാർത്ഥനാ ശ്ലോകങ്ങൾ' },
-    bhajans: { title: 'ഭജനകളും ഗാനങ്ങളും', sub: 'ഭക്തിഗാനങ്ങൾ' },
-    darshan: { title: 'തത്സമയ ദർശനം', sub: 'ദിവസേനയുള്ള തത്സമയ സംപ്രേക്ഷണം' },
-    panchangam: { title: 'പഞ്ചാംഗം', sub: 'ശുഭ മുഹൂർത്തങ്ങൾ' },
-    festivals: { title: 'ക്ഷേത്രോത്സവങ്ങൾ', sub: 'വാർഷിക ആഘോഷങ്ങൾ' },
-    temples: { title: 'പുണ്യക്ഷേത്രങ്ങൾ', sub: 'തീർത്ഥാടന കേന്ദ്രങ്ങൾ' },
-    annadanam: { title: 'അന്നദാന സേവ', sub: 'അന്നദാന സമർപ്പണം' },
+    pooja: { title: 'पूजा विधान', sub: 'चरणबद्ध पवित्र अनुष्ठान, पूजन सामग्री, मंत्र एवं नियम' },
+    stotras: { title: 'दिव्य स्तोत्र', sub: 'पवित्र स्तोत्र, अष्टक, कवच, सहस्रनाम एवं स्तुतियां' },
+    slokas: { title: 'नित्य श्लोक', sub: 'दैनिक प्रार्थनाएं, पवित्र श्लोक, गुरु वंदना, शांति मंत्र एवं ध्यान' },
+    songs: { title: 'भजन एवं कीर्तन', sub: 'पारंपरिक भजन, कीर्तन, संकीर्तन, भक्ति गीत एवं मंगला आरती' },
+    bhajans: { title: 'भजन एवं कीर्तन', sub: 'पारंपरिक भजन, कीर्तन, संकीर्तन, भक्ति गीत एवं मंगला आरती' },
+    'pooja-vidhanam': { title: 'पूजा विधान', sub: 'चरणबद्ध पवित्र अनुष्ठान, पूजन सामग्री, मंत्र एवं नियम' },
+    'divine-stotras': { title: 'दिव्य स्तोत्र', sub: 'पवित्र स्तोत्र, अष्टक, कवच, सहस्रनाम एवं स्तुतियां' },
+    'daily-slokas': { title: 'नित्य श्लोक', sub: 'दैनिक प्रार्थनाएं, पवित्र श्लोक, गुरु वंदना, शांति मंत्र एवं ध्यान' },
+    'bhajans-songs': { title: 'भजन एवं कीर्तन', sub: 'पारंपरिक भजन, कीर्तन, संकीर्तन, भक्ति गीत एवं मंगला आरती' },
   },
   en: {
-    pooja: { title: 'Pooja Vidhanam', sub: 'Step-by-step sacred rituals' },
-    stotras: { title: 'Divine Stotras', sub: 'Sacred Hymns & Chants' },
-    slokas: { title: 'Daily Slokas', sub: 'Verses for Meditation' },
-    bhajans: { title: 'Bhajans & Songs', sub: 'Devotional Melodies' },
-    darshan: { title: 'Live Darshan', sub: 'Daily Temple Streams' },
-    panchangam: { title: 'Panchangam', sub: 'Auspicious Timings' },
-    festivals: { title: 'Temple Festivals', sub: 'Annual Celebrations' },
-    temples: { title: 'Sacred Temples', sub: 'Shrines & Pilgrimages' },
-    annadanam: { title: 'Annadanam Seva', sub: 'Meal Offering & Seva' },
+    pooja: { title: 'Pooja Vidhanam', sub: 'Detailed Hindu worship procedures, rituals, materials, mantras & step-by-step instructions' },
+    stotras: { title: 'Divine Stotras', sub: 'Comprehensive collection of sacred Hindu hymns, stotras, ashtakams, sahasranamams & devotional prayers' },
+    slokas: { title: 'Daily Slokas', sub: 'Daily Hindu prayers, sacred verses and devotional chants for morning, evening and everyday spiritual practice' },
+    songs: { title: 'Bhajans & Songs', sub: 'A comprehensive Hindu devotional music collection featuring traditional bhajans, keerthanas, devotional songs & spiritual compositions' },
+    bhajans: { title: 'Bhajans & Songs', sub: 'A comprehensive Hindu devotional music collection featuring traditional bhajans, keerthanas, devotional songs & spiritual compositions' },
+    'pooja-vidhanam': { title: 'Pooja Vidhanam', sub: 'Detailed Hindu worship procedures, rituals, materials, mantras & step-by-step instructions' },
+    'divine-stotras': { title: 'Divine Stotras', sub: 'Comprehensive collection of sacred Hindu hymns, stotras, ashtakams, sahasranamams & devotional prayers' },
+    'daily-slokas': { title: 'Daily Slokas', sub: 'Daily Hindu prayers, sacred verses and devotional chants for morning, evening and everyday spiritual practice' },
+    'bhajans-songs': { title: 'Bhajans & Songs', sub: 'A comprehensive Hindu devotional music collection featuring traditional bhajans, keerthanas, devotional songs & spiritual compositions' },
   },
 };
 
@@ -371,7 +360,10 @@ export class CategoriesController {
     }
 
     // Apply status filter if provided
-    let finalItems = allItems;
+    let finalItems = allItems.filter((item: any) => {
+      const sId = (item.serviceId || item.id || '').toLowerCase().trim();
+      return ['pooja', 'stotras', 'slokas', 'songs', 'bhajans', 'pooja-vidhanam', 'divine-stotras', 'daily-slokas', 'bhajans-songs'].includes(sId);
+    });
 
     // Attach dynamic subcategoriesCount from MySQL DB before pagination
     try {
@@ -1284,6 +1276,60 @@ export class CategoriesController {
       console.warn('[Categories] getDeitiesList DB error:', err);
     }
     return { success: true, data: [] };
+  }
+
+  
+  // ── CONTENT TYPES DIRECTORY ──
+  @Get('content-types')
+  async getContentTypes(
+    @Query('category') category?: string,
+    @Query('lang') lang = 'en'
+  ) {
+    const targetLang = (lang || 'en').toLowerCase().trim();
+    try {
+      let where: any = { isActive: true };
+      if (category) {
+        const cat = await this.prisma.contentCategory.findFirst({
+          where: {
+            OR: [
+              { slug: category },
+              { slug: category.toLowerCase().trim() },
+              { id: parseInt(category, 10) || 0 }
+            ]
+          },
+          select: { id: true }
+        });
+        if (cat) {
+          where.categoryId = cat.id;
+        }
+      }
+
+      if ((this.prisma as any).devotionalContentType) {
+        const items = await (this.prisma as any).devotionalContentType.findMany({
+          where,
+          orderBy: { displayOrder: 'asc' },
+          include: { category: true }
+        });
+        return {
+          success: true,
+          data: items.map((t: any) => ({
+            id: t.id,
+            slug: t.slug,
+            name: targetLang === 'te' ? (t.nameTe || t.name) :
+                  targetLang === 'kn' ? (t.nameKn || t.name) :
+                  targetLang === 'ta' ? (t.nameTa || t.name) :
+                  targetLang === 'hi' ? (t.nameHi || t.name) : t.name,
+            categoryId: t.categoryId,
+            categorySlug: t.category?.slug,
+            displayOrder: t.displayOrder
+          })),
+          count: items.length
+        };
+      }
+    } catch (err: any) {
+      console.warn('[Categories] getContentTypes error:', err?.message || err);
+    }
+    return { success: true, data: [], count: 0 };
   }
 
   @Get(':id')
