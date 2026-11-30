@@ -233,7 +233,9 @@ export class CategoriesController {
                 title: localized.title,
                 sub: localized.sub,
                 url: item.url || '/subcategories',
-                artwork: item.artwork || item.image || '',
+                artwork: (item.artwork && item.artwork.includes('art-darshan-trans.png'))
+                  ? '/images/categories/art-live-trans.png'
+                  : (item.artwork || item.image || (item.serviceId === 'darshan' ? '/images/categories/art-live-trans.png' : '')),
                 displayOrder: item.displayOrder,
                 isActive: item.isActive ?? true,
               };

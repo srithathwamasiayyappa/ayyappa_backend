@@ -1567,6 +1567,9 @@ export class AdminController {
         slug: item.slug,
         sacredText: locSetting?.sacredText || item.sacredText || '',
         meaning: locSetting?.meaning || item.meaning || '',
+        featuredImage: item.featuredImage || null,
+        image: item.featuredImage || null,
+        imageUrl: item.featuredImage || null,
         exactTitle: locSetting ? locSetting.title : null,
         exactSacredText: locSetting ? locSetting.sacredText : null,
         exactMeaning: locSetting ? locSetting.meaning : null,
@@ -1597,8 +1600,13 @@ export class AdminController {
   }
 
   @Post('content')
-  async createDevotionalContent(@Body() body: { categoryId: number; title: string; slug: string; sacredText?: string; meaning?: string; displayOrder?: number; isPublished?: boolean; status?: string; lang?: string }) {
+  async createDevotionalContent(@Body() body: { categoryId: number; title: string; slug: string; sacredText?: string; meaning?: string; displayOrder?: number; isPublished?: boolean; status?: string; lang?: string; image?: string; featuredImage?: string }) {
     const statusVal = body.status || (body.isPublished !== false ? 'active' : 'inactive');
+    let finalImg = (body.featuredImage || body.image || '').trim();
+    if (finalImg.startsWith('data:image/')) {
+      finalImg = this.saveBase64Image(finalImg, 'content');
+    }
+
     const created = await this.prisma.devotionalContent.create({
       data: {
         categoryId: Number(body.categoryId),
@@ -1606,6 +1614,7 @@ export class AdminController {
         slug: body.slug || `content-${Date.now()}`,
         sacredText: body.sacredText || '',
         meaning: body.meaning || '',
+        featuredImage: finalImg || null,
         displayOrder: body.displayOrder !== undefined ? Number(body.displayOrder) : 0,
         isPublished: statusVal === 'active'
       }
@@ -1651,7 +1660,7 @@ export class AdminController {
       });
     }
 
-    return { success: true, data: { ...created, status: statusVal } };
+    return { success: true, data: { ...created, status: statusVal, image: created.featuredImage, imageUrl: created.featuredImage } };
   }
 
   @Put('content/:id')
@@ -1660,6 +1669,16 @@ export class AdminController {
     const statusVal = body.status !== undefined ? body.status : (body.isPublished !== undefined ? (body.isPublished ? 'active' : 'inactive') : undefined);
     const isPubVal = statusVal !== undefined ? (statusVal === 'active') : (body.isPublished !== undefined ? Boolean(body.isPublished) : undefined);
 
+    let finalImg: string | undefined = undefined;
+    if (body.featuredImage !== undefined || body.image !== undefined) {
+      const rawImg = (body.featuredImage || body.image || '').trim();
+      if (rawImg.startsWith('data:image/')) {
+        finalImg = this.saveBase64Image(rawImg, 'content');
+      } else {
+        finalImg = rawImg || null;
+      }
+    }
+
     const updated = await this.prisma.devotionalContent.update({
       where: { id: numId },
       data: {
@@ -1667,6 +1686,7 @@ export class AdminController {
         slug: body.slug,
         sacredText: body.sacredText,
         meaning: body.meaning,
+        ...(finalImg !== undefined ? { featuredImage: finalImg } : {}),
         displayOrder: body.displayOrder !== undefined ? Number(body.displayOrder) : undefined,
         isPublished: isPubVal
       }
@@ -1712,7 +1732,22 @@ export class AdminController {
       });
     }
 
-    return { success: true, data: updated };
+    return { success: true, data: { ...updated, status: statusVal, image: updated.featuredImage, imageUrl: updated.featuredImage } };
+  }
+
+  @Post('content/:id/image')
+  async uploadContentImage(@Param('id') id: string, @Body() body: { image: string }) {
+    if (!body || !body.image) throw new BadRequestException('Image payload required');
+    const numId = parseInt(id, 10);
+    let finalUrl = body.image.trim();
+    if (finalUrl.startsWith('data:image/')) {
+      finalUrl = this.saveBase64Image(finalUrl, 'content');
+    }
+    await this.prisma.devotionalContent.update({
+      where: { id: numId },
+      data: { featuredImage: finalUrl }
+    });
+    return { success: true, imageUrl: finalUrl, featuredImage: finalUrl, image: finalUrl };
   }
 
   @Delete('content/:id')
@@ -3559,7 +3594,7 @@ export class AdminController {
             title: item.title,
             sub: item.sub || '',
             url: item.url,
-            artwork: item.artwork || '',
+            artwork: item.artwork || item.image || (item.serviceId === 'darshan' ? '/images/categories/art-live-trans.png' : ''),
             displayOrder: item.displayOrder,
             status: item.status || (item.isActive !== false ? 'active' : 'inactive'),
             isActive: item.status ? item.status === 'active' : (item.isActive ?? true)
@@ -3622,11 +3657,29 @@ export class AdminController {
     try {
       const rootCats = await this.prisma.contentCategory.findMany({
         where: { parentId: null, isArchived: false },
-        select: { id: true, slug: true }
+        select: { id: true, slug: true, artwork: true, image: true }
       });
       const rootIdToSlug: Record<number, string> = {};
+      const rootArtworkMap: Record<string, string> = {};
       for (const rc of rootCats) {
         rootIdToSlug[rc.id] = rc.slug;
+        const art = (rc.artwork || rc.image || '').trim();
+        if (art) {
+          rootArtworkMap[rc.slug] = art;
+          if (rc.slug === 'pooja-vidhanam') rootArtworkMap['pooja'] = art;
+          if (rc.slug === 'divine-stotras') rootArtworkMap['stotras'] = art;
+          if (rc.slug === 'daily-slokas') rootArtworkMap['slokas'] = art;
+          if (rc.slug === 'bhajans-songs') {
+            rootArtworkMap['bhajans'] = art;
+            rootArtworkMap['songs'] = art;
+          }
+          if (rc.slug === 'temple-darshan') rootArtworkMap['darshan'] = art;
+          if (rc.slug === 'sacred-temples') rootArtworkMap['temples'] = art;
+          if (rc.slug === 'associated-sevas') {
+            rootArtworkMap['annadanam'] = art;
+            rootArtworkMap['sevas'] = art;
+          }
+        }
       }
 
       const allSubcats = await this.prisma.contentCategory.findMany({
@@ -3667,6 +3720,20 @@ export class AdminController {
       for (const s of allItems) {
         const k = (s.serviceId || s.id || '').toLowerCase();
         s.subcategoriesCount = countsMap[k] ?? 0;
+        // Apply custom uploaded artwork from content_categories table if available
+        if (rootArtworkMap[k]) {
+          s.artwork = rootArtworkMap[k];
+          s.image = rootArtworkMap[k];
+        }
+        // Fix missing art-darshan-trans.png filename to existing art-live-trans.png
+        if (s.artwork && s.artwork.includes('art-darshan-trans.png')) {
+          s.artwork = '/images/categories/art-live-trans.png';
+        }
+        if (!s.artwork) {
+          if (k === 'darshan' || k === 'temple-darshan') s.artwork = '/images/categories/art-live-trans.png';
+          else if (k === 'annadanam' || k === 'associated-sevas') s.artwork = '/images/categories/art-donations-trans.png';
+        }
+        s.image = s.artwork;
       }
     } catch (e) {
       console.warn('[Admin] Failed to compute subcategoriesCount:', e);
@@ -3832,6 +3899,36 @@ export class AdminController {
       data: { value: JSON.stringify(services) }
     });
 
+    // Also sync dedicated category_services table in MySQL
+    try {
+      if ((this.prisma as any).categoryService) {
+        await (this.prisma as any).categoryService.updateMany({
+          where: { serviceId: id },
+          data: {
+            title: body.title ? body.title.trim() : undefined,
+            sub: body.sub !== undefined ? body.sub.trim() : undefined,
+            url: body.url ? body.url.trim() : undefined,
+            artwork: services[index].artwork,
+            image: services[index].artwork,
+            displayOrder: services[index].displayOrder,
+            isActive: services[index].isActive
+          }
+        });
+      }
+    } catch {}
+
+    // Also sync content_categories table in MySQL
+    try {
+      const aliasSlugs = [id, id === 'darshan' ? 'temple-darshan' : id === 'pooja' ? 'pooja-vidhanam' : id === 'stotras' ? 'divine-stotras' : id === 'slokas' ? 'daily-slokas' : id === 'bhajans' ? 'bhajans-songs' : id === 'temples' ? 'sacred-temples' : id === 'annadanam' ? 'associated-sevas' : id];
+      await this.prisma.contentCategory.updateMany({
+        where: { slug: { in: aliasSlugs } },
+        data: {
+          artwork: services[index].artwork,
+          image: services[index].artwork
+        }
+      });
+    } catch {}
+
     return {
       success: true,
       message: 'Devotional service updated successfully.',
@@ -3860,6 +3957,26 @@ export class AdminController {
         where: { key: 'category_services' },
         data: { value: JSON.stringify(services) }
       });
+
+      // Also sync dedicated category_services table in MySQL
+      try {
+        if ((this.prisma as any).categoryService) {
+          await (this.prisma as any).categoryService.updateMany({
+            where: { serviceId: id },
+            data: { artwork: finalUrl, image: finalUrl }
+          });
+        }
+      } catch {}
+
+      // Also sync content_categories table in MySQL
+      try {
+        const aliasSlugs = [id, id === 'darshan' ? 'temple-darshan' : id === 'pooja' ? 'pooja-vidhanam' : id === 'stotras' ? 'divine-stotras' : id === 'slokas' ? 'daily-slokas' : id === 'bhajans' ? 'bhajans-songs' : id === 'temples' ? 'sacred-temples' : id === 'annadanam' ? 'associated-sevas' : id];
+        await this.prisma.contentCategory.updateMany({
+          where: { slug: { in: aliasSlugs } },
+          data: { artwork: finalUrl, image: finalUrl }
+        });
+      } catch {}
+
       return { success: true, artwork: finalUrl, service: services[idx] };
     }
     return { success: false, message: 'Devotional service not found' };
