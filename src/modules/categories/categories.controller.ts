@@ -1,96 +1,6 @@
 import { Controller, Get, Post, Put, Param, Query, Body, BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 
-const SERVICE_LOCALIZATIONS: Record<string, Record<string, { title: string; sub: string }>> = {
-  te: {
-    pooja: { title: 'పూజా విధానం', sub: 'దశలవారీగా పవిత్ర పూజా విధానాలు, సామగ్రి, మంత్రములు & నియమాలు' },
-    stotras: { title: 'దివ్య స్తోత్రాలు', sub: 'పవిత్ర స్తోత్రాలు, అష్టకములు, కవచములు & సహస్రనామములు' },
-    slokas: { title: 'నిత్య శ్లోకాలు', sub: 'దైనందిన ప్రార్థనలు, పవిత్ర శ్లోకములు, గురు వందనం & శాంతి మంత్రములు' },
-    songs: { title: 'భజనలు & కీర్తనలు', sub: 'సంప్రదాయ భజనలు, అన్నమయ్య, త్యాగరాజు, రామదాసు కీర్తనలు & దివ్య హారతులు' },
-    bhajans: { title: 'భజనలు & కీర్తనలు', sub: 'సంప్రదాయ భజనలు, అన్నమయ్య, త్యాగరాజు, రామదాసు కీర్తనలు & దివ్య హారతులు' },
-    'pooja-vidhanam': { title: 'పూజా విధానం', sub: 'దశలవారీగా పవిత్ర పూజా విధానాలు, సామగ్రి, మంత్రములు & నియమాలు' },
-    'divine-stotras': { title: 'దివ్య స్తోత్రాలు', sub: 'పవిత్ర స్తోత్రాలు, అష్టకములు, కవచములు & సహస్రనామములు' },
-    'daily-slokas': { title: 'నిత్య శ్లోకాలు', sub: 'దైనందిన ప్రార్థనలు, పవిత్ర శ్లోకములు, గురు వందనం & శాంతి మంత్రములు' },
-    'bhajans-songs': { title: 'భజనలు & కీర్తనలు', sub: 'సంప్రదాయ భజనలు, అన్నమయ్య, త్యాగరాజు, రామదాసు కీర్తనలు & దివ్య హారతులు' },
-  },
-  kn: {
-    pooja: { title: 'ಪೂಜಾ ವಿಧಾನ', sub: 'ಹಂತ-ಹಂತದ ಪವಿತ್ರ ವಿಧಿವಿಧಾನಗಳು, ಮಂತ್ರಗಳು & ಪೂಜಾ ನಿಯಮಗಳು' },
-    stotras: { title: 'ದಿವ್ಯ ಸ್ತೋತ್ರಗಳು', sub: 'ಪವಿತ್ರ ಸ್ತೋತ್ರಗಳು, ಅಷ್ಟಕಗಳು, ಕವಚಗಳು & ಸಹಸ್ರನಾಮಗಳು' },
-    slokas: { title: 'ನಿತ್ಯ ಶ್ಲೋಕಗಳು', sub: 'ದೈನಂದಿನ ಪ್ರಾರ್ಥನೆಗಳು, ಪವಿತ್ರ ಶ್ಲೋಕಗಳು, ಗುರು ವಂದನೆ & ಶಾಂತಿ ಮಂತ್ರಗಳು' },
-    songs: { title: 'ಭಜನೆಗಳು & ಕೀರ್ತನೆಗಳು', sub: 'ಸಾಂಪ್ರದಾಯಿಕ ಭಜನೆಗಳು, ಕೀರ್ತನೆಗಳು, ಭಕ್ತಿಗೀತೆಗಳು & ಮಂಗಳಾರತಿ' },
-    bhajans: { title: 'ಭಜನೆಗಳು & ಕೀರ್ತನೆಗಳು', sub: 'ಸಾಂಪ್ರದಾಯಿಕ ಭಜನೆಗಳು, ಕೀರ್ತನೆಗಳು, ಭಕ್ತಿಗೀತೆಗಳು & ಮಂಗಳಾರತಿ' },
-    'pooja-vidhanam': { title: 'ಪೂಜಾ ವಿಧಾನ', sub: 'ಹಂತ-ಹಂತದ ಪವಿತ್ರ ವಿಧಿವಿಧಾನಗಳು, ಮಂತ್ರಗಳು & ಪೂಜಾ ನಿಯಮಗಳು' },
-    'divine-stotras': { title: 'ದಿವ್ಯ ಸ್ತೋತ್ರಗಳು', sub: 'ಪವಿತ್ರ ಸ್ತೋತ್ರಗಳು, ಅಷ್ಟಕಗಳು, ಕವಚಗಳು & ಸಹಸ್ರನಾಮಗಳು' },
-    'daily-slokas': { title: 'ನಿತ್ಯ ಶ್ಲೋಕಗಳು', sub: 'ದೈನಂದಿನ ಪ್ರಾರ್ಥನೆಗಳು, ಪವಿತ್ರ ಶ್ಲೋಕಗಳು, ಗುರು ವಂದನೆ & ಶಾಂತಿ ಮಂತ್ರಗಳು' },
-    'bhajans-songs': { title: 'ಭಜನೆಗಳು & ಕೀರ್ತನೆಗಳು', sub: 'ಸಾಂಪ್ರದಾಯಿಕ ಭಜನೆಗಳು, ಕೀರ್ತನೆಗಳು, ಭಕ್ತಿಗೀತೆಗಳು & ಮಂಗಳಾರತಿ' },
-    darshan: { title: 'ನೇರ ದರ್ಶನ', sub: 'ದೇವಾಲಯ ನೇರ ಪ್ರಸಾರಗಳು' },
-    'temple-darshan': { title: 'ನೇರ ದರ್ಶನ', sub: 'ದೇವಾಲಯ ನೇರ ಪ್ರಸಾರಗಳು' },
-    festivals: { title: 'ದೇವಾಲಯ ಹಬ್ಬಗಳು', sub: 'ವಾರ್ಷಿಕ ಹಬ್ಬಗಳು & ವಿಶೇಷಗಳು' },
-    temples: { title: 'ಪವಿತ್ರ ದೇವಾಲಯಗಳು', sub: 'ಪುಣ್ಯಕ್ಷೇತ್ರಗಳು & ಯಾತ್ರೆಗಳು' },
-    'sacred-temples': { title: 'ಪವಿತ್ರ ದೇವಾಲಯಗಳು', sub: 'ಪುಣ್ಯಕ್ಷೇತ್ರಗಳು & ಯಾತ್ರೆಗಳು' },
-    sevas: { title: 'ಅನುಬಂಧ ಸೇವೆಗಳು', sub: 'ನಿತ್ಯಾನ್ನದಾನ & ಸೇವಾ ಸಹಕಾರ' },
-    'associated-sevas': { title: 'ಅನುಬಂಧ ಸೇವೆಗಳು', sub: 'ನಿತ್ಯಾನ್ನದಾನ & ಸೇವಾ ಸಹಕಾರ' },
-    annadanam: { title: 'ಅನುಬಂಧ ಸೇವೆಗಳು', sub: 'ನಿತ್ಯಾನ್ನದಾನ & ಸೇವಾ ಸಹಕಾರ' },
-  },
-  ta: {
-    pooja: { title: 'பூஜா விதானம்', sub: 'படிப்படியான புனித வழிபாட்டு முறைகள், மந்திரங்கள் & பூஜா நெறிகள்' },
-    stotras: { title: 'திவ்ய ஸ்தோத்திரங்கள்', sub: 'புனித ஸ்தோத்திரங்கள், அஷ்டகங்கள், கவசங்கள் & சகஸ்ரநாமங்கள்' },
-    slokas: { title: 'நித்ய ஸ்லோகங்கள்', sub: 'தினசரி பிரார்த்தனைகள், புனித சுலோகங்கள், குரு வந்தனம் & சாந்தி மந்திரங்கள்' },
-    songs: { title: 'பஜனைகள் & பாடல்கள்', sub: 'பாரம்பரிய பஜனைகள், கீர்த்தனைகள், பக்திப் பாடல்கள் & ஆரத்திகள்' },
-    bhajans: { title: 'பஜனைகள் & பாடல்கள்', sub: 'பாரம்பரிய பஜனைகள், கீர்த்தனைகள், பக்திப் பாடல்கள் & ஆரத்திகள்' },
-    'pooja-vidhanam': { title: 'பூஜா விதானம்', sub: 'படிப்படியான புனித வழிபாட்டு முறைகள், மந்திரங்கள் & பூஜா நெறிகள்' },
-    'divine-stotras': { title: 'திவ்ய ஸ்தோத்திரங்கள்', sub: 'புனித ஸ்தோத்திரங்கள், அஷ்டகங்கள், கவசங்கள் & சகஸ்ரநாமங்கள்' },
-    'daily-slokas': { title: 'நித்ய ஸ்லோகங்கள்', sub: 'தினசரி பிரார்த்தனைகள், புனித சுலோகங்கள், குரு வந்தனம் & சாந்தி மந்திரங்கள்' },
-    'bhajans-songs': { title: 'பஜனைகள் & பாடல்கள்', sub: 'பாரம்பரிய பஜனைகள், கீர்த்தனைகள், பக்திப் பாடல்கள் & ஆரத்திகள்' },
-    darshan: { title: 'நேரலை தரிசனம்', sub: 'கோயில் நேரலை ஒளிபரப்புகள்' },
-    'temple-darshan': { title: 'நேரலை தரிசனம்', sub: 'கோயில் நேரலை ஒளிபரப்புகள்' },
-    festivals: { title: 'கோயில் திருவிழாக்கள்', sub: 'ஆண்டு விழாக்கள் & சிறப்புகள்' },
-    temples: { title: 'புனித திருக்கோயில்கள்', sub: 'திருத்தலங்கள் & யாத்திரைகள்' },
-    'sacred-temples': { title: 'புனித திருக்கோயில்கள்', sub: 'திருத்தலங்கள் & யாத்திரைகள்' },
-    sevas: { title: 'தொடர்புடைய சேவைகள்', sub: 'அன்னதானம் & சேவைப் பங்களிப்பு' },
-    'associated-sevas': { title: 'தொடர்புடைய சேவைகள்', sub: 'அன்னதானம் & சேவைப் பங்களிப்பு' },
-    annadanam: { title: 'தொடர்புடைய சேவைகள்', sub: 'அன்னதானம் & சேவைப் பங்களிப்பு' },
-  },
-  hi: {
-    pooja: { title: 'पूजा विधान', sub: 'चरणबद्ध पवित्र अनुष्ठान, पूजन सामग्री, मंत्र एवं नियम' },
-    stotras: { title: 'दिव्य स्तोत्र', sub: 'पवित्र स्तोत्र, अष्टक, कवच, सहस्रनाम एवं स्तुतियां' },
-    slokas: { title: 'नित्य श्लोक', sub: 'दैनिक प्रार्थनाएं, पवित्र श्लोक, गुरु वंदना, शांति मंत्र एवं ध्यान' },
-    songs: { title: 'भजन एवं कीर्तन', sub: 'पारंपरिक भजन, कीर्तन, संकीर्तन, भक्ति गीत एवं मंगला आरती' },
-    bhajans: { title: 'भजन एवं कीर्तन', sub: 'पारंपरिक भजन, कीर्तन, संकीर्तन, भक्ति गीत एवं मंगला आरती' },
-    'pooja-vidhanam': { title: 'पूजा विधान', sub: 'चरणबद्ध पवित्र अनुष्ठान, पूजन सामग्री, मंत्र एवं नियम' },
-    'divine-stotras': { title: 'दिव्य स्तोत्र', sub: 'पवित्र स्तोत्र, अष्टक, कवच, सहस्रनाम एवं स्तुतियां' },
-    'daily-slokas': { title: 'नित्य श्लोक', sub: 'दैनिक प्रार्थनाएं, पवित्र श्लोक, गुरु वंदना, शांति मंत्र एवं ध्यान' },
-    'bhajans-songs': { title: 'भजन एवं कीर्तन', sub: 'पारंपरिक भजन, कीर्तन, संकीर्तन, भक्ति गीत एवं मंगला आरती' },
-    darshan: { title: 'लाइव दर्शन', sub: 'मंदिर सीधा प्रसारण' },
-    'temple-darshan': { title: 'लाइव दर्शन', sub: 'मंदिर सीधा प्रसारण' },
-    festivals: { title: 'मंदिर उत्सव', sub: 'वार्षिक उत्सव और व्रत' },
-    temples: { title: 'पवित्र मंदिर', sub: 'तीर्थ स्थल और देवालय' },
-    'sacred-temples': { title: 'पवित्र मंदिर', sub: 'तीर्थ स्थल और देवालय' },
-    sevas: { title: 'संबद्ध सेवाएं', sub: 'महाप्रसाद एवं सेवा सहयोग' },
-    'associated-sevas': { title: 'संबद्ध सेवाएं', sub: 'महाप्रसाद एवं सेवा सहयोग' },
-    annadanam: { title: 'संबद्ध सेवाएं', sub: 'महाप्रसाद एवं सेवा सहयोग' },
-  },
-  en: {
-    pooja: { title: 'Pooja Vidhanam', sub: 'Detailed Hindu worship procedures, rituals, materials, mantras & step-by-step instructions' },
-    stotras: { title: 'Divine Stotras', sub: 'Comprehensive collection of sacred Hindu hymns, stotras, ashtakams, sahasranamams & devotional prayers' },
-    slokas: { title: 'Daily Slokas', sub: 'Daily Hindu prayers, sacred verses and devotional chants for morning, evening and everyday spiritual practice' },
-    songs: { title: 'Bhajans & Songs', sub: 'A comprehensive Hindu devotional music collection featuring traditional bhajans, keerthanas, devotional songs & spiritual compositions' },
-    bhajans: { title: 'Bhajans & Songs', sub: 'A comprehensive Hindu devotional music collection featuring traditional bhajans, keerthanas, devotional songs & spiritual compositions' },
-    'pooja-vidhanam': { title: 'Pooja Vidhanam', sub: 'Detailed Hindu worship procedures, rituals, materials, mantras & step-by-step instructions' },
-    'divine-stotras': { title: 'Divine Stotras', sub: 'Comprehensive collection of sacred Hindu hymns, stotras, ashtakams, sahasranamams & devotional prayers' },
-    'daily-slokas': { title: 'Daily Slokas', sub: 'Daily Hindu prayers, sacred verses and devotional chants for morning, evening and everyday spiritual practice' },
-    'bhajans-songs': { title: 'Bhajans & Songs', sub: 'A comprehensive Hindu devotional music collection featuring traditional bhajans, keerthanas, devotional songs & spiritual compositions' },
-    darshan: { title: 'Temple Darshan', sub: 'Daily Temple Streams' },
-    'temple-darshan': { title: 'Temple Darshan', sub: 'Daily Temple Streams' },
-    festivals: { title: 'Festivals', sub: 'Annual Celebrations' },
-    temples: { title: 'Sacred Temples', sub: 'Shrines & Pilgrimages' },
-    'sacred-temples': { title: 'Sacred Temples', sub: 'Shrines & Pilgrimages' },
-    sevas: { title: 'Associated Sevas', sub: 'Meal Offering & Seva' },
-    'associated-sevas': { title: 'Associated Sevas', sub: 'Meal Offering & Seva' },
-    annadanam: { title: 'Associated Sevas', sub: 'Meal Offering & Seva' },
-  },
-};
-
 @Controller('categories')
 export class CategoriesController {
   constructor(private readonly prisma: PrismaService) {}
@@ -254,6 +164,19 @@ export class CategoriesController {
               title: trans.title,
               desc: trans.description || '',
             };
+            if (cat.slug === 'pooja-vidhanam') dbCategoryTranslations['pooja'] = dbCategoryTranslations[cat.slug];
+            if (cat.slug === 'divine-stotras') dbCategoryTranslations['stotras'] = dbCategoryTranslations[cat.slug];
+            if (cat.slug === 'daily-slokas') dbCategoryTranslations['slokas'] = dbCategoryTranslations[cat.slug];
+            if (cat.slug === 'bhajans-songs') {
+              dbCategoryTranslations['bhajans'] = dbCategoryTranslations[cat.slug];
+              dbCategoryTranslations['songs'] = dbCategoryTranslations[cat.slug];
+            }
+            if (cat.slug === 'temple-darshan') dbCategoryTranslations['darshan'] = dbCategoryTranslations[cat.slug];
+            if (cat.slug === 'sacred-temples') dbCategoryTranslations['temples'] = dbCategoryTranslations[cat.slug];
+            if (cat.slug === 'associated-sevas') {
+              dbCategoryTranslations['sevas'] = dbCategoryTranslations[cat.slug];
+              dbCategoryTranslations['annadanam'] = dbCategoryTranslations[cat.slug];
+            }
           }
         });
       }
@@ -281,19 +204,12 @@ export class CategoriesController {
           sub: dbSettingsTranslations[sId].sub || origSub || '',
         };
       }
-      // 2. DB content_categories translations
+      // 2. DB content_categories translations (purely fetched from MySQL)
       const matchedCat = Object.keys(dbCategoryTranslations).find((k) => k === sId || k.startsWith(sId) || sId.startsWith(k));
       if (matchedCat && dbCategoryTranslations[matchedCat]?.title) {
         return {
           title: dbCategoryTranslations[matchedCat].title,
-          sub: SERVICE_LOCALIZATIONS[targetLang]?.[sId]?.sub || origSub || '',
-        };
-      }
-      // 3. Multi-language localization dictionary
-      if (SERVICE_LOCALIZATIONS[targetLang]?.[sId]) {
-        return {
-          title: SERVICE_LOCALIZATIONS[targetLang][sId].title,
-          sub: SERVICE_LOCALIZATIONS[targetLang][sId].sub,
+          sub: dbCategoryTranslations[matchedCat].desc || origSub || '',
         };
       }
       return { title: origTitle, sub: origSub || '' };
