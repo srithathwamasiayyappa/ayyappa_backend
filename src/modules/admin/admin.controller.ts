@@ -1456,6 +1456,9 @@ export class AdminController {
         const itemStatus = typeStatuses[String(i.id)] || (i.isPublished !== false ? 'active' : 'inactive');
         return {
           ...i,
+          featuredImage: i.featuredImage || null,
+          image: i.featuredImage || null,
+          imageUrl: i.featuredImage || null,
           status: itemStatus,
           isPublished: itemStatus === 'active'
         };
