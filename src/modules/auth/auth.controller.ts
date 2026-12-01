@@ -403,17 +403,25 @@ export class AuthController {
       throw new NotFoundException('Devotee account not found.');
     }
 
-    // Soft delete devotee record in database
-    await this.prisma.appUser.update({
-      where: { id: user.id },
-      data: {
-        isDeleted: true,
-        deletedAt: new Date(),
-        deletionRequested: true,
-        deletionRequestedAt: new Date(),
-        deletionReason: reason ? reason.trim().slice(0, 500) : 'Requested by devotee via profile menu with verified OTP',
-      },
-    });
+    // Soft delete devotee record safely via parameterized SQL (resilient to stale Prisma DMMF)
+    const now = new Date();
+    const safeReason = reason ? reason.trim().slice(0, 500) : 'Requested by devotee via profile menu with verified OTP';
+    for (const colDef of [
+      'ADD COLUMN `deletion_requested` TINYINT(1) NOT NULL DEFAULT 0',
+      'ADD COLUMN `deletion_requested_at` DATETIME NULL',
+      'ADD COLUMN `deletion_reason` VARCHAR(500) NULL',
+      'ADD COLUMN `is_deleted` TINYINT(1) NOT NULL DEFAULT 0',
+      'ADD COLUMN `deleted_at` DATETIME NULL',
+    ]) {
+      try { await this.prisma.$executeRawUnsafe(`ALTER TABLE \`app_users\` ${colDef}`); } catch {}
+    }
+    await this.prisma.$executeRawUnsafe(
+      'UPDATE `app_users` SET `is_deleted` = 1, `deleted_at` = ?, `deletion_requested` = 1, `deletion_requested_at` = ?, `deletion_reason` = ? WHERE `id` = ?',
+      now,
+      now,
+      safeReason,
+      user.id,
+    );
 
     // Write audit log for administrator review in admin panel
     try {

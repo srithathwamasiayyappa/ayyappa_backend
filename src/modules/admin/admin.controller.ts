@@ -2682,7 +2682,10 @@ export class AdminController {
           profileOnboardingStatus: u.profile_onboarding_status ?? null,
           isSuspended: Boolean(u.is_suspended),
           isDeleted: Boolean(u.is_deleted),
+          deletedAt: u.deleted_at ?? null,
           deletionRequested: Boolean(u.deletion_requested),
+          deletionRequestedAt: u.deletion_requested_at ?? null,
+          deletionReason: u.deletion_reason ?? null,
           createdAt: u.created_at,
           updatedAt: u.updated_at,
         }));
@@ -2728,7 +2731,27 @@ export class AdminController {
       });
       return { success: true, count: requests.length, data: requests };
     } catch {
-      return { success: true, count: 0, data: [] };
+      try {
+        const rows: any[] = await this.prisma.$queryRawUnsafe(
+          'SELECT * FROM `app_users` WHERE `deletion_requested` = 1 ORDER BY `deletion_requested_at` DESC',
+        );
+        const mapped = (Array.isArray(rows) ? rows : []).map((u: any) => ({
+          id: Number(u.id),
+          phoneNumber: u.phone_number ?? null,
+          email: u.email ?? null,
+          fullName: u.full_name ?? null,
+          isSuspended: Boolean(u.is_suspended),
+          isDeleted: Boolean(u.is_deleted),
+          deletionRequested: Boolean(u.deletion_requested),
+          deletionRequestedAt: u.deletion_requested_at ?? null,
+          deletionReason: u.deletion_reason ?? null,
+          createdAt: u.created_at,
+          updatedAt: u.updated_at,
+        }));
+        return { success: true, count: mapped.length, data: mapped };
+      } catch {
+        return { success: true, count: 0, data: [] };
+      }
     }
   }
 
@@ -2740,13 +2763,10 @@ export class AdminController {
       throw new BadRequestException('Invalid user ID');
     }
     try {
-      await this.prisma.appUser.update({
-        where: { id: userId },
-        data: {
-          deletionRequested: false,
-          deletionReason: null,
-        },
-      });
+      await this.prisma.$executeRawUnsafe(
+        'UPDATE `app_users` SET `deletion_requested` = 0, `deletion_reason` = NULL WHERE `id` = ?',
+        userId,
+      );
       return { success: true, message: 'Devotee deletion request dismissed successfully.' };
     } catch (e: any) {
       throw new BadRequestException(e?.message || 'Failed to dismiss deletion request');
@@ -2765,7 +2785,26 @@ export class AdminController {
       });
       return { success: true, count: softDeleted.length, data: softDeleted };
     } catch {
-      return { success: true, count: 0, data: [] };
+      try {
+        const rows: any[] = await this.prisma.$queryRawUnsafe(
+          'SELECT * FROM `app_users` WHERE `is_deleted` = 1 ORDER BY `deleted_at` DESC',
+        );
+        const mapped = (Array.isArray(rows) ? rows : []).map((u: any) => ({
+          id: Number(u.id),
+          phoneNumber: u.phone_number ?? null,
+          email: u.email ?? null,
+          fullName: u.full_name ?? null,
+          isDeleted: Boolean(u.is_deleted),
+          deletedAt: u.deleted_at ?? null,
+          deletionRequested: Boolean(u.deletion_requested),
+          deletionReason: u.deletion_reason ?? null,
+          createdAt: u.created_at,
+          updatedAt: u.updated_at,
+        }));
+        return { success: true, count: mapped.length, data: mapped };
+      } catch {
+        return { success: true, count: 0, data: [] };
+      }
     }
   }
 
@@ -3069,14 +3108,12 @@ export class AdminController {
     const user = await this.prisma.appUser.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('Devotee user account not found');
 
-    const updated = await this.prisma.appUser.update({
-      where: { id: userId },
-      data: {
-        isDeleted: true,
-        deletedAt: new Date(),
-        deletionRequested: false,
-      },
-    });
+    const now = new Date();
+    await this.prisma.$executeRawUnsafe(
+      'UPDATE `app_users` SET `is_deleted` = 1, `deleted_at` = ?, `deletion_requested` = 0 WHERE `id` = ?',
+      now,
+      userId,
+    );
 
     try {
       await this.prisma.adminAuditLog.create({
@@ -3088,8 +3125,8 @@ export class AdminController {
             userId,
             phone: user.phoneNumber,
             fullName: user.fullName,
-            reason: user.deletionReason,
-            deletedAt: new Date().toISOString(),
+            reason: (user as any).deletionReason || null,
+            deletedAt: now.toISOString(),
           }),
         },
       });
@@ -3098,7 +3135,7 @@ export class AdminController {
     return {
       success: true,
       message: `User account #${userId} (${user.fullName || user.phoneNumber}) soft-deleted successfully.`,
-      data: updated,
+      data: { ...user, isDeleted: true, deletedAt: now, deletionRequested: false },
     };
   }
 
@@ -3109,14 +3146,10 @@ export class AdminController {
     const user = await this.prisma.appUser.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('Devotee user account not found');
 
-    const updated = await this.prisma.appUser.update({
-      where: { id: userId },
-      data: {
-        isDeleted: false,
-        deletedAt: null,
-        deletionRequested: false,
-      },
-    });
+    await this.prisma.$executeRawUnsafe(
+      'UPDATE `app_users` SET `is_deleted` = 0, `deleted_at` = NULL, `deletion_requested` = 0 WHERE `id` = ?',
+      userId,
+    );
 
     try {
       await this.prisma.adminAuditLog.create({
@@ -3137,7 +3170,7 @@ export class AdminController {
     return {
       success: true,
       message: `User account #${userId} (${user.fullName || user.phoneNumber}) restored successfully.`,
-      data: updated,
+      data: { ...user, isDeleted: false, deletedAt: null, deletionRequested: false },
     };
   }
 

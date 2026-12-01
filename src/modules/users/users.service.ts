@@ -284,25 +284,17 @@ export class UsersService {
   }
 
   private async ensureDeletionColumns() {
-    try {
-      await this.prisma.$queryRawUnsafe(`
-        ALTER TABLE \`app_users\`
-        ADD COLUMN IF NOT EXISTS \`deletion_requested\` TINYINT(1) NOT NULL DEFAULT 0,
-        ADD COLUMN IF NOT EXISTS \`deletion_requested_at\` DATETIME NULL,
-        ADD COLUMN IF NOT EXISTS \`deletion_reason\` VARCHAR(500) NULL
-      `);
-    } catch {
-      // Ignore if columns already exist or MySQL version doesn't support IF NOT EXISTS
-      const cols = [
-        'ADD COLUMN `deletion_requested` TINYINT(1) NOT NULL DEFAULT 0',
-        'ADD COLUMN `deletion_requested_at` DATETIME NULL',
-        'ADD COLUMN `deletion_reason` VARCHAR(500) NULL',
-      ];
-      for (const colDef of cols) {
-        try {
-          await this.prisma.$queryRawUnsafe(`ALTER TABLE \`app_users\` ${colDef}`);
-        } catch {}
-      }
+    const cols = [
+      'ADD COLUMN `deletion_requested` TINYINT(1) NOT NULL DEFAULT 0',
+      'ADD COLUMN `deletion_requested_at` DATETIME NULL',
+      'ADD COLUMN `deletion_reason` VARCHAR(500) NULL',
+      'ADD COLUMN `is_deleted` TINYINT(1) NOT NULL DEFAULT 0',
+      'ADD COLUMN `deleted_at` DATETIME NULL',
+    ];
+    for (const colDef of cols) {
+      try {
+        await this.prisma.$executeRawUnsafe(`ALTER TABLE \`app_users\` ${colDef}`);
+      } catch {}
     }
   }
 
@@ -310,6 +302,10 @@ export class UsersService {
    * Submit Account Deletion Request with OTP Verification
    */
   async requestAccountDeletion(userId: number, otp: string, reason?: string) {
+    if (!otp || !String(otp).trim()) {
+      throw new BadRequestException('Please enter the verification OTP sent to your registered mobile.');
+    }
+
     const user = await this.prisma.appUser.findUnique({
       where: { id: userId },
     });
@@ -329,7 +325,7 @@ export class UsersService {
     const useMobile = Boolean(rawPhone);
     const cleanPhone = useMobile ? rawPhone.replace(/[^0-9]/g, '').slice(-10) : '';
     const otpKey = useMobile ? cleanPhone : rawEmail;
-    const trimmedOtp = otp.trim();
+    const trimmedOtp = String(otp).trim();
 
     // Verify OTP using universal test code bypass, MSG91 (mobile only), or KeyedOtpManager
     const isMsg91Active = useMobile && Boolean(process.env.MSG91_AUTH_KEY);
@@ -356,33 +352,13 @@ export class UsersService {
     const safeReason = (reason || 'User requested account removal via mobile application.').trim().slice(0, 500);
     const now = new Date();
 
-    // Mark deletion request on user record in MariaDB
-    let updated: any = user;
-    try {
-      updated = await this.prisma.appUser.update({
-        where: { id: userId },
-        data: {
-          deletionRequested: true,
-          deletionRequestedAt: now,
-          deletionReason: safeReason,
-        },
-      });
-    } catch (updateErr: any) {
-      // Fallback: mark isDeleted if Prisma schema/DB column mismatch occurs
-      try {
-        updated = await this.prisma.appUser.update({
-          where: { id: userId },
-          data: {
-            isDeleted: true,
-            deletedAt: now,
-          },
-        });
-      } catch (fallbackErr: any) {
-        throw new BadRequestException(
-          updateErr?.message || fallbackErr?.message || 'Unable to process account deletion request.'
-        );
-      }
-    }
+    // Mark deletion request directly via parameterized SQL so stale .prisma/client never fails with Unknown argument
+    await this.prisma.$executeRawUnsafe(
+      'UPDATE `app_users` SET `deletion_requested` = 1, `deletion_requested_at` = ?, `deletion_reason` = ? WHERE `id` = ?',
+      now,
+      safeReason,
+      userId,
+    );
 
     // Write audit log for administrator review
     try {
@@ -395,8 +371,8 @@ export class UsersService {
             userId,
             phone: user.phoneNumber,
             fullName: user.fullName,
-            reason: reason || 'User requested account removal via mobile application.',
-            requestedAt: new Date().toISOString(),
+            reason: safeReason,
+            requestedAt: now.toISOString(),
           }),
         },
       });
@@ -406,9 +382,10 @@ export class UsersService {
       success: true,
       message: 'Account deletion request verified and submitted for administrative review.',
       data: {
-        userId: updated.id,
-        deletionRequested: updated.deletionRequested,
-        deletionRequestedAt: updated.deletionRequestedAt,
+        userId,
+        deletionRequested: true,
+        deletionRequestedAt: now,
+        deletionReason: safeReason,
       },
     };
   }
