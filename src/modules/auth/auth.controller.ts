@@ -1,3 +1,4 @@
+import { consumeImpersonationToken } from './impersonation.helper';
 import {
   Controller,
   Post,
@@ -42,6 +43,53 @@ export class AuthController {
   }
 
   /**
+   * Read account deletion/suspension flags directly via SQL so stale Prisma DMMF on cPanel never bypasses checks.
+   */
+  private async getUserAccessFlags(user: any): Promise<{ isDeleted: boolean; isDeletionRequested: boolean; isSuspended: boolean }> {
+    if (!user) {
+      return { isDeleted: false, isDeletionRequested: false, isSuspended: false };
+    }
+    let isDeleted = Boolean(user.isDeleted);
+    let isDeletionRequested = Boolean(user.deletionRequested);
+    let isSuspended = Boolean(user.isSuspended);
+    try {
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        'SELECT `is_deleted`, `deletion_requested`, `is_suspended` FROM `app_users` WHERE `id` = ? LIMIT 1',
+        Number(user.id),
+      );
+      if (Array.isArray(rows) && rows.length > 0) {
+        const r = rows[0];
+        if (r.is_deleted !== undefined) isDeleted = Boolean(r.is_deleted);
+        if (r.deletion_requested !== undefined) isDeletionRequested = Boolean(r.deletion_requested);
+        if (r.is_suspended !== undefined) isSuspended = Boolean(r.is_suspended);
+      }
+    } catch {
+      // If deletion_requested / is_deleted columns do not yet exist, fallback to Prisma properties
+    }
+    return { isDeleted, isDeletionRequested, isSuspended };
+  }
+
+  private async assertAccountLoginAllowed(user: any): Promise<void> {
+    if (!user) return;
+    const { isDeleted, isDeletionRequested, isSuspended } = await this.getUserAccessFlags(user);
+    if (isDeletionRequested) {
+      throw new UnauthorizedException(
+        'Your account deletion request is pending review. Login is not permitted. Please contact support@saranamayyappa.in.',
+      );
+    }
+    if (isDeleted) {
+      throw new UnauthorizedException(
+        'This devotee account has been deactivated. Please contact support@saranamayyappa.in.',
+      );
+    }
+    if (isSuspended) {
+      throw new UnauthorizedException(
+        'This devotee account has been suspended. Please contact support@saranamayyappa.in.',
+      );
+    }
+  }
+
+  /**
    * Check if Phone Number is already registered in MariaDB
    * POST /api/v1/auth/check-phone
    */
@@ -66,10 +114,11 @@ export class AuthController {
     const requestedRole = (body.role || 'CUSTOMER').toUpperCase();
     const reqIntent = body.intent ? body.intent.toUpperCase() : null;
 
-    // Default test mobile number bypass for seamless login / review
+    // Default test mobile number bypass for seamless login / review (still respects deletion/suspension status)
     if (cleanPhone === '6302759527') {
+      let testUser: any = null;
       try {
-        let testUser = await this.prisma.appUser.findFirst({
+        testUser = await this.prisma.appUser.findFirst({
           where: {
             OR: [
               { phoneNumber: '6302759527' },
@@ -85,16 +134,54 @@ export class AuthController {
               fullName: 'Ayyappa Devotee',
               preferredLang: 'te',
               isSuspended: false,
-              isDeleted: false,
             },
           });
         }
-      } catch (e) {
+      } catch (e: any) {
         this.logger.warn(`Default test user upsert notice: ${e?.message || e}`);
+      }
+      const flags = await this.getUserAccessFlags(testUser);
+      if (flags.isDeletionRequested) {
+        return {
+          success: true,
+          isRegistered: true,
+          isDeletionRequested: true,
+          isDeleted: false,
+          isSuspended: false,
+          phoneNumber: cleanPhone,
+          navigationAction: 'DELETION_REQUESTED',
+          message: 'Your account deletion request is pending review. Login is not permitted. Please contact support@saranamayyappa.in.',
+        };
+      }
+      if (flags.isDeleted) {
+        return {
+          success: true,
+          isRegistered: true,
+          isDeletionRequested: false,
+          isDeleted: true,
+          isSuspended: false,
+          phoneNumber: cleanPhone,
+          navigationAction: 'DEACTIVATED',
+          message: 'This devotee account has been deactivated. Please contact support@saranamayyappa.in.',
+        };
+      }
+      if (flags.isSuspended) {
+        return {
+          success: true,
+          isRegistered: true,
+          isDeletionRequested: false,
+          isDeleted: false,
+          isSuspended: true,
+          phoneNumber: cleanPhone,
+          navigationAction: 'SUSPENDED',
+          message: 'Your devotee account is currently suspended. Please contact support@saranamayyappa.in.',
+        };
       }
       return {
         success: true,
         isRegistered: true,
+        isDeletionRequested: false,
+        isDeleted: false,
         isSuspended: false,
         message: 'Default login mobile verified. Proceed with OTP 123456.',
         navigationAction: 'LOGIN',
@@ -146,15 +233,21 @@ export class AuthController {
       }
     }
 
-    // Role-specific registration status
+    // Role-specific registration status & account access flags
     const isRegisteredForRole = requestedRole === 'DHARMA_KARTHA' ? hasDharmaKarthaAccount : hasCustomerAccount;
-    const isSuspended = Boolean(user?.isSuspended);
+    const { isDeleted, isDeletionRequested, isSuspended } = await this.getUserAccessFlags(user);
 
     let message = 'Mobile number verified successfully.';
     let navigationAction = isRegisteredForRole ? 'LOGIN' : 'REGISTER';
 
-    if (isSuspended) {
-      message = 'Your devotee account is currently suspended. Please contact temple administration.';
+    if (isDeletionRequested) {
+      message = 'Your account deletion request is pending review. Login is not permitted. Please contact support@saranamayyappa.in.';
+      navigationAction = 'DELETION_REQUESTED';
+    } else if (isDeleted) {
+      message = 'This devotee account has been deactivated. Please contact support@saranamayyappa.in.';
+      navigationAction = 'DEACTIVATED';
+    } else if (isSuspended) {
+      message = 'Your devotee account is currently suspended. Please contact support@saranamayyappa.in.';
       navigationAction = 'SUSPENDED';
     } else if (requestedRole === 'DHARMA_KARTHA') {
       if (hasDharmaKarthaAccount) {
@@ -203,6 +296,8 @@ export class AuthController {
       templeName: body.templeName ? body.templeName.trim() : undefined,
       templeTrustName: body.templeTrustName ? body.templeTrustName.trim() : undefined,
       templeCity: body.templeCity ? body.templeCity.trim() : undefined,
+      isDeletionRequested,
+      isDeleted,
       isSuspended,
       phoneNumber: cleanPhone,
       navigationAction,
@@ -265,8 +360,22 @@ export class AuthController {
 
     const cleanPhone = phoneNumber.trim().replace(/[^0-9]/g, '').slice(-10);
 
-    // Default test mobile number bypass
+    // Default test mobile number bypass (still respects pending deletion / suspension lock)
     if (cleanPhone === '6302759527') {
+      if (type !== 'delete_account') {
+        const testUser = await this.prisma.appUser.findFirst({
+          where: {
+            OR: [
+              { phoneNumber: '6302759527' },
+              { phoneNumber: '+916302759527' },
+              { phoneNumber: '916302759527' },
+            ],
+          },
+        }).catch(() => null);
+        if (testUser) {
+          await this.assertAccountLoginAllowed(testUser);
+        }
+      }
       KeyedOtpManager.saveChallenge('6302759527', '123456');
       return {
         success: true,
@@ -294,6 +403,7 @@ export class AuthController {
     });
 
     if (type === 'register' && existingUser) {
+      await this.assertAccountLoginAllowed(existingUser);
       throw new BadRequestException('This mobile number is already registered. Please go to Sign In.');
     }
     if (type === 'login' && !existingUser) {
@@ -302,11 +412,8 @@ export class AuthController {
     if (type === 'delete_account' && !existingUser) {
       throw new BadRequestException('No devotee account found associated with this mobile number.');
     }
-    if (existingUser && existingUser.isDeleted) {
-      throw new UnauthorizedException('This devotee account has been deactivated. Please contact temple administration.');
-    }
-    if (existingUser && existingUser.isSuspended) {
-      throw new UnauthorizedException('This devotee account has been suspended. Please contact temple administration.');
+    if (existingUser) {
+      await this.assertAccountLoginAllowed(existingUser);
     }
 
     // Carrier SMS Verification Gate (MSG91 / Enterprise SMS Gateways)
@@ -515,6 +622,22 @@ export class AuthController {
       },
     });
     if (existing) {
+      await this.assertAccountLoginAllowed(existing);
+      const requestedRole = String((body as any).role || 'CUSTOMER').toUpperCase();
+      if (requestedRole === 'DHARMA_KARTHA') {
+        return {
+          success: true,
+          message: 'Dharma Kartha registration has been successfully completed.',
+          user: {
+            id: existing.id,
+            phoneNumber: existing.phoneNumber,
+            fullName: existing.fullName,
+            email: existing.email,
+            preferredLang: existing.preferredLang,
+            role: 'DHARMA_KARTHA',
+          },
+        };
+      }
       throw new BadRequestException('This mobile number is already registered. Please login.');
     }
 
@@ -593,13 +716,15 @@ export class AuthController {
               fullName: 'Ayyappa Devotee',
               preferredLang: 'te',
               isSuspended: false,
-              isDeleted: false,
               lastActiveAt: new Date(),
             },
           });
         }
-      } catch (e) {
+      } catch (e: any) {
         this.logger.warn(`Default test user find/create notice: ${e?.message || e}`);
+      }
+      if (testUser) {
+        await this.assertAccountLoginAllowed(testUser);
       }
       return {
         success: true,
@@ -647,13 +772,7 @@ export class AuthController {
       throw new UnauthorizedException('No devotee account found with this mobile number. Please register first.');
     }
 
-    if (user.isDeleted) {
-      throw new UnauthorizedException('This devotee account has been deactivated. Please contact temple administration.');
-    }
-
-    if (user.isSuspended) {
-      throw new UnauthorizedException('This devotee account has been suspended. Please contact temple administration.');
-    }
+    await this.assertAccountLoginAllowed(user);
 
     // Update active timestamp
     await this.prisma.appUser.update({
@@ -815,10 +934,8 @@ export class AuthController {
       });
     }
 
-    // 5. Account Suspension Gate
-    if (user.isSuspended) {
-      throw new UnauthorizedException('This devotee account has been suspended. Please contact temple administration.');
-    }
+    // 5. Account Suspension & Pending Deletion Gate
+    await this.assertAccountLoginAllowed(user);
 
     return {
       success: true,
@@ -1015,10 +1132,8 @@ export class AuthController {
       });
     }
 
-    // Suspension gate
-    if (user.isSuspended) {
-      throw new UnauthorizedException('This devotee account has been suspended. Please contact temple administration.');
-    }
+    // Account suspension & deletion gate
+    await this.assertAccountLoginAllowed(user);
 
     return {
       success: true,
@@ -1039,6 +1154,42 @@ export class AuthController {
    * Dynamically fetch authenticated user's profile from database by ID or Phone
    * Strictly respects requested role (CUSTOMER vs DHARMA_KARTHA)
    */
+  @Post('impersonate-exchange')
+  async exchangeImpersonationToken(@Body() body: { token?: string }) {
+    await this.ensureDatabaseOnline();
+    const rawToken = String(body?.token || '').trim();
+    if (!rawToken) {
+      throw new UnauthorizedException('Impersonation token is required.');
+    }
+
+    const verified = consumeImpersonationToken(rawToken);
+    if (!verified) {
+      throw new UnauthorizedException('Invalid, expired, or already used impersonation token.');
+    }
+
+    const user = await this.prisma.appUser.findUnique({
+      where: { id: verified.userId },
+    });
+    if (!user) {
+      throw new NotFoundException('Target user not found.');
+    }
+
+    return {
+      success: true,
+      message: 'Authenticated via admin impersonation.',
+      token: `impersonated_${user.id}_${Date.now()}`,
+      user: {
+        id: user.id,
+        phoneNumber: user.phoneNumber,
+        fullName: user.fullName,
+        email: user.email,
+        preferredLang: user.preferredLang || 'te',
+        role: verified.role,
+        profileOnboardingStatus: user.profileOnboardingStatus || 'COMPLETED',
+      },
+    };
+  }
+
   @Get('profile')
   async getProfile(
     @Query('userId') userId?: string,

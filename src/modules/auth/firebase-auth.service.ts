@@ -31,6 +31,41 @@ export class FirebaseAuthService {
     }
   }
 
+  private async assertAccountLoginAllowed(user: any): Promise<void> {
+    if (!user) return;
+    let isDeleted = Boolean(user.isDeleted);
+    let isDeletionRequested = Boolean(user.deletionRequested);
+    let isSuspended = Boolean(user.isSuspended);
+    try {
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        'SELECT `is_deleted`, `deletion_requested`, `is_suspended` FROM `app_users` WHERE `id` = ? LIMIT 1',
+        Number(user.id),
+      );
+      if (Array.isArray(rows) && rows.length > 0) {
+        const r = rows[0];
+        if (r.is_deleted !== undefined) isDeleted = Boolean(r.is_deleted);
+        if (r.deletion_requested !== undefined) isDeletionRequested = Boolean(r.deletion_requested);
+        if (r.is_suspended !== undefined) isSuspended = Boolean(r.is_suspended);
+      }
+    } catch {}
+
+    if (isDeletionRequested) {
+      throw new UnauthorizedException(
+        'Your account deletion request is pending review. Login is not permitted. Please contact support@saranamayyappa.in.',
+      );
+    }
+    if (isDeleted) {
+      throw new UnauthorizedException(
+        'This devotee account has been deactivated. Please contact support@saranamayyappa.in.',
+      );
+    }
+    if (isSuspended) {
+      throw new UnauthorizedException(
+        'Your devotee account is currently suspended. Please contact support@saranamayyappa.in.',
+      );
+    }
+  }
+
   /**
    * Cryptographically verify Firebase Phone Auth ID Token
    * 1. Requires valid, signed Firebase ID token
@@ -156,6 +191,10 @@ export class FirebaseAuthService {
       }
     }
 
+    if (existingUser) {
+      await this.assertAccountLoginAllowed(existingUser);
+    }
+
     // 3. Apply REGISTER Intent Policy based on chosen Role
     if (intent === 'REGISTER') {
       if (role === 'DHARMA_KARTHA') {
@@ -274,13 +313,7 @@ export class FirebaseAuthService {
       );
     }
 
-    if (existingUser.isDeleted) {
-      throw new UnauthorizedException('This devotee account has been deactivated. Please contact temple administration.');
-    }
-
-    if (existingUser.isSuspended) {
-      throw new UnauthorizedException('Your devotee account is currently suspended. Please contact temple administration.');
-    }
+    await this.assertAccountLoginAllowed(existingUser);
 
     if (role === 'DHARMA_KARTHA' && !hasDkAccount) {
       throw new UnauthorizedException(
