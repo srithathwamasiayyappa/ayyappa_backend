@@ -1275,17 +1275,20 @@ export class AdminController {
     let customDeities: Record<string, string> = {};
     let customStatuses: Record<string, string> = {};
     let typeStatuses: Record<string, string> = {};
+    let contentImages: Record<string, string> = {};
     try {
-      const [imgSetting, deitySetting, statusSetting, typeStatusSetting] = await Promise.all([
+      const [imgSetting, deitySetting, statusSetting, typeStatusSetting, resolvedContentImages] = await Promise.all([
         this.prisma.appSetting.findUnique({ where: { key: 'subcategory_images' } }),
         this.prisma.appSetting.findUnique({ where: { key: 'subcategory_deities' } }),
         this.prisma.appSetting.findUnique({ where: { key: 'subcategory_statuses' } }),
-        this.prisma.appSetting.findUnique({ where: { key: 'type_statuses' } })
+        this.prisma.appSetting.findUnique({ where: { key: 'type_statuses' } }),
+        this.getContentImagesMap()
       ]);
       if (imgSetting && imgSetting.value) customImages = JSON.parse(imgSetting.value);
       if (deitySetting && deitySetting.value) customDeities = JSON.parse(deitySetting.value);
       if (statusSetting && statusSetting.value) customStatuses = JSON.parse(statusSetting.value);
       if (typeStatusSetting && typeStatusSetting.value) typeStatuses = JSON.parse(typeStatusSetting.value);
+      contentImages = resolvedContentImages || {};
     } catch (_) {}
 
     try {
@@ -1349,12 +1352,16 @@ export class AdminController {
         const contents = cat.devotionalContents.map((d: any) => {
           const loc = contentSettingMap.get(`devotional_content_${d.id}_${lang.toLowerCase()}`);
           const cStatus = typeStatuses[String(d.id)] || (d.isPublished !== false ? 'active' : 'inactive');
+          const cImg = d.featuredImage || contentImages[String(d.id)] || (d.slug ? contentImages[d.slug] : null) || null;
           return {
             id: d.id,
             title: loc?.title || d.title,
             slug: d.slug,
             sacredText: loc?.sacredText || d.sacredText || null,
             meaning: loc?.meaning || d.meaning || null,
+            featuredImage: cImg,
+            image: cImg,
+            imageUrl: cImg,
             displayOrder: d.displayOrder,
             status: cStatus,
             isPublished: cStatus === 'active',
@@ -1435,7 +1442,7 @@ export class AdminController {
     }
 
     try {
-      const [totalRecords, items, typeStatusSetting] = await Promise.all([
+      const [totalRecords, items, typeStatusSetting, contentImages] = await Promise.all([
         this.prisma.devotionalContent.count({ where }),
         this.prisma.devotionalContent.findMany({
           where,
@@ -1444,7 +1451,8 @@ export class AdminController {
           orderBy: { displayOrder: 'asc' },
           include: { category: true }
         }),
-        this.prisma.appSetting.findUnique({ where: { key: 'type_statuses' } })
+        this.prisma.appSetting.findUnique({ where: { key: 'type_statuses' } }),
+        this.getContentImagesMap()
       ]);
 
       let typeStatuses: Record<string, string> = {};
@@ -1454,11 +1462,12 @@ export class AdminController {
 
       let formatted = items.map((i: any) => {
         const itemStatus = typeStatuses[String(i.id)] || (i.isPublished !== false ? 'active' : 'inactive');
+        const resolvedImg = i.featuredImage || contentImages[String(i.id)] || (i.slug ? contentImages[i.slug] : null) || null;
         return {
           ...i,
-          featuredImage: i.featuredImage || null,
-          image: i.featuredImage || null,
-          imageUrl: i.featuredImage || null,
+          featuredImage: resolvedImg,
+          image: resolvedImg,
+          imageUrl: resolvedImg,
           status: itemStatus,
           isPublished: itemStatus === 'active'
         };
@@ -1526,11 +1535,15 @@ export class AdminController {
       throw new NotFoundException(`Devotional content #${id} not found.`);
     }
 
+    const [typeStatusSetting, contentImages] = await Promise.all([
+      this.prisma.appSetting.findUnique({ where: { key: 'type_statuses' } }).catch(() => null),
+      this.getContentImagesMap()
+    ]);
+
     let typeStatuses: Record<string, string> = {};
-    try {
-      const typeStatusSetting = await this.prisma.appSetting.findUnique({ where: { key: 'type_statuses' } });
-      if (typeStatusSetting && typeStatusSetting.value) typeStatuses = JSON.parse(typeStatusSetting.value);
-    } catch {}
+    if (typeStatusSetting && typeStatusSetting.value) {
+      try { typeStatuses = JSON.parse(typeStatusSetting.value); } catch {}
+    }
 
     // Check localized translations from appSetting for requested lang
     let locSetting: any = null;
@@ -1560,6 +1573,7 @@ export class AdminController {
     }
 
     const itemStatus = typeStatuses[String(item.id)] || (item.isPublished !== false ? 'active' : 'inactive');
+    const resolvedImg = item.featuredImage || contentImages[String(item.id)] || (item.slug ? contentImages[item.slug] : null) || null;
 
     return {
       success: true,
@@ -1570,9 +1584,9 @@ export class AdminController {
         slug: item.slug,
         sacredText: locSetting?.sacredText || item.sacredText || '',
         meaning: locSetting?.meaning || item.meaning || '',
-        featuredImage: item.featuredImage || null,
-        image: item.featuredImage || null,
-        imageUrl: item.featuredImage || null,
+        featuredImage: resolvedImg,
+        image: resolvedImg,
+        imageUrl: resolvedImg,
         exactTitle: locSetting ? locSetting.title : null,
         exactSacredText: locSetting ? locSetting.sacredText : null,
         exactMeaning: locSetting ? locSetting.meaning : null,
@@ -1603,9 +1617,9 @@ export class AdminController {
   }
 
   @Post('content')
-  async createDevotionalContent(@Body() body: { categoryId: number; title: string; slug: string; sacredText?: string; meaning?: string; displayOrder?: number; isPublished?: boolean; status?: string; lang?: string; image?: string; featuredImage?: string }) {
+  async createDevotionalContent(@Body() body: { categoryId: number; title: string; slug: string; sacredText?: string; meaning?: string; displayOrder?: number; isPublished?: boolean; status?: string; lang?: string; image?: string; featuredImage?: string; imageUrl?: string }) {
     const statusVal = body.status || (body.isPublished !== false ? 'active' : 'inactive');
-    let finalImg = (body.featuredImage || body.image || '').trim();
+    let finalImg = (body.featuredImage || body.image || body.imageUrl || '').trim();
     if (finalImg.startsWith('data:image/')) {
       finalImg = this.saveBase64Image(finalImg, 'content');
     }
@@ -1617,11 +1631,14 @@ export class AdminController {
         slug: body.slug || `content-${Date.now()}`,
         sacredText: body.sacredText || '',
         meaning: body.meaning || '',
-        featuredImage: finalImg || null,
         displayOrder: body.displayOrder !== undefined ? Number(body.displayOrder) : 0,
         isPublished: statusVal === 'active'
       }
     });
+
+    if (finalImg) {
+      await this.saveContentImage(created.id, created.slug, finalImg);
+    }
 
     if (body.status !== undefined) {
       try {
@@ -1663,18 +1680,20 @@ export class AdminController {
       });
     }
 
-    return { success: true, data: { ...created, status: statusVal, image: created.featuredImage, imageUrl: created.featuredImage } };
+    const resolvedImg = finalImg || created.featuredImage || null;
+    return { success: true, data: { ...created, status: statusVal, featuredImage: resolvedImg, image: resolvedImg, imageUrl: resolvedImg } };
   }
 
   @Put('content/:id')
   async updateDevotionalContent(@Param('id') id: string, @Body() body: any) {
     const numId = parseInt(id, 10);
+    if (isNaN(numId)) throw new BadRequestException('Invalid content ID');
     const statusVal = body.status !== undefined ? body.status : (body.isPublished !== undefined ? (body.isPublished ? 'active' : 'inactive') : undefined);
     const isPubVal = statusVal !== undefined ? (statusVal === 'active') : (body.isPublished !== undefined ? Boolean(body.isPublished) : undefined);
 
-    let finalImg: string | undefined = undefined;
-    if (body.featuredImage !== undefined || body.image !== undefined) {
-      const rawImg = (body.featuredImage || body.image || '').trim();
+    let finalImg: string | null | undefined = undefined;
+    if (body.featuredImage !== undefined || body.image !== undefined || body.imageUrl !== undefined) {
+      const rawImg = String(body.featuredImage ?? body.image ?? body.imageUrl ?? '').trim();
       if (rawImg.startsWith('data:image/')) {
         finalImg = this.saveBase64Image(rawImg, 'content');
       } else {
@@ -1689,11 +1708,14 @@ export class AdminController {
         slug: body.slug,
         sacredText: body.sacredText,
         meaning: body.meaning,
-        ...(finalImg !== undefined ? { featuredImage: finalImg } : {}),
         displayOrder: body.displayOrder !== undefined ? Number(body.displayOrder) : undefined,
         isPublished: isPubVal
       }
     });
+
+    if (finalImg !== undefined) {
+      await this.saveContentImage(numId, updated.slug, finalImg);
+    }
 
     if (body.status !== undefined) {
       try {
@@ -1735,21 +1757,32 @@ export class AdminController {
       });
     }
 
-    return { success: true, data: { ...updated, status: statusVal, image: updated.featuredImage, imageUrl: updated.featuredImage } };
+    let resolvedImg = finalImg;
+    if (resolvedImg === undefined) {
+      const map = await this.getContentImagesMap();
+      resolvedImg = updated.featuredImage || map[String(numId)] || (updated.slug ? map[updated.slug] : null) || null;
+    }
+
+    return { success: true, data: { ...updated, status: statusVal, featuredImage: resolvedImg, image: resolvedImg, imageUrl: resolvedImg } };
   }
 
   @Post('content/:id/image')
   async uploadContentImage(@Param('id') id: string, @Body() body: { image: string }) {
     if (!body || !body.image) throw new BadRequestException('Image payload required');
     const numId = parseInt(id, 10);
+    if (isNaN(numId)) throw new BadRequestException('Invalid content ID');
+
     let finalUrl = body.image.trim();
     if (finalUrl.startsWith('data:image/')) {
       finalUrl = this.saveBase64Image(finalUrl, 'content');
     }
-    await this.prisma.devotionalContent.update({
+
+    const existing = await this.prisma.devotionalContent.findUnique({
       where: { id: numId },
-      data: { featuredImage: finalUrl }
-    });
+      select: { id: true, slug: true }
+    }).catch(() => null);
+
+    await this.saveContentImage(numId, existing?.slug, finalUrl);
     return { success: true, imageUrl: finalUrl, featuredImage: finalUrl, image: finalUrl };
   }
 
@@ -3293,6 +3326,87 @@ export class AdminController {
     } catch (err) {
       console.warn('Base64 decode warning:', err);
       return dataUrl;
+    }
+  }
+
+  /** Retrieve devotional_contents (subcategory type) images from app_settings and DB column safely. */
+  private async getContentImagesMap(): Promise<Record<string, string>> {
+    const map: Record<string, string> = {};
+    try {
+      const setting = await this.prisma.appSetting.findUnique({ where: { key: 'content_images' } });
+      if (setting && setting.value) {
+        const parsed = JSON.parse(setting.value);
+        if (parsed && typeof parsed === 'object') {
+          Object.assign(map, parsed);
+        }
+      }
+    } catch (_) {}
+
+    try {
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        'SELECT id, slug, featured_image FROM `devotional_contents` WHERE featured_image IS NOT NULL AND featured_image != ""'
+      );
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          if (r?.featured_image) {
+            if (!map[String(r.id)]) map[String(r.id)] = r.featured_image;
+            if (r.slug && !map[r.slug]) map[r.slug] = r.featured_image;
+          }
+        }
+      }
+    } catch (_) {
+      // Safe fallback when featured_image column does not yet exist on target DB
+    }
+
+    return map;
+  }
+
+  /** Persist subcategory type image into app_settings and best-effort sync devotional_contents.featured_image. */
+  private async saveContentImage(id: number, slug: string | undefined, imageUrl: string | null): Promise<void> {
+    try {
+      const setting = await this.prisma.appSetting.findUnique({ where: { key: 'content_images' } });
+      let map: Record<string, string> = {};
+      if (setting && setting.value) {
+        try { map = JSON.parse(setting.value); } catch {}
+      }
+      if (imageUrl) {
+        map[String(id)] = imageUrl;
+        if (slug) map[slug] = imageUrl;
+      } else {
+        delete map[String(id)];
+        if (slug) delete map[slug];
+      }
+      await this.prisma.appSetting.upsert({
+        where: { key: 'content_images' },
+        update: { value: JSON.stringify(map) },
+        create: { key: 'content_images', value: JSON.stringify(map), description: 'Subcategory Type Images Map' }
+      });
+    } catch (err) {
+      console.warn('Could not save content_images appSetting:', err);
+    }
+
+    // Best-effort sync to devotional_contents.featured_image column without relying on Prisma DMMF
+    if (imageUrl === null || imageUrl.length <= 500) {
+      try {
+        await this.prisma.$executeRawUnsafe(
+          'UPDATE `devotional_contents` SET `featured_image` = ? WHERE `id` = ?',
+          imageUrl,
+          id
+        );
+      } catch (err: any) {
+        try {
+          await this.prisma.$executeRawUnsafe(
+            'ALTER TABLE `devotional_contents` ADD COLUMN `featured_image` VARCHAR(500) NULL'
+          );
+          await this.prisma.$executeRawUnsafe(
+            'UPDATE `devotional_contents` SET `featured_image` = ? WHERE `id` = ?',
+            imageUrl,
+            id
+          );
+        } catch (_) {
+          // app_settings remains authoritative if DDL is restricted
+        }
+      }
     }
   }
 

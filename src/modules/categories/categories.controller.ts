@@ -43,6 +43,38 @@ export class CategoriesController {
   }
 
   /**
+   * Helper: Retrieve subcategory type (devotional_contents) custom images mapping from DB
+   */
+  private async getContentImagesMap(): Promise<Record<string, string>> {
+    const map: Record<string, string> = {};
+    try {
+      const setting = await this.prisma.appSetting.findUnique({
+        where: { key: 'content_images' },
+      });
+      if (setting && setting.value) {
+        const parsed = JSON.parse(setting.value);
+        if (parsed && typeof parsed === 'object') {
+          Object.assign(map, parsed);
+        }
+      }
+    } catch (_) {}
+    try {
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        'SELECT id, slug, featured_image FROM `devotional_contents` WHERE featured_image IS NOT NULL AND featured_image != ""'
+      );
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          if (r?.featured_image) {
+            if (!map[String(r.id)]) map[String(r.id)] = r.featured_image;
+            if (r.slug && !map[r.slug]) map[r.slug] = r.featured_image;
+          }
+        }
+      }
+    } catch (_) {}
+    return map;
+  }
+
+  /**
    * Helper: Dynamically match category against deities stored in DB
    */
   private resolveDeityFromDb(slug: string = '', title: string = '', dbDeities: any[]) {
@@ -890,7 +922,7 @@ export class CategoriesController {
     orWhere.push({ slug: slugOrId });
 
     try {
-      const [category, customImages, dbDeities] = await Promise.all([
+      const [category, customImages, contentImages, dbDeities] = await Promise.all([
         this.prisma.contentCategory.findFirst({
           where: { OR: orWhere },
           include: {
@@ -914,6 +946,7 @@ export class CategoriesController {
           },
         }),
         this.getCustomImagesMap(),
+        this.getContentImagesMap(),
         this.getDbDeities(),
       ]);
 
@@ -1024,7 +1057,7 @@ export class CategoriesController {
           slug: dc.slug || String(dc.id),
           title: dc.title || `Item ${idx + 1}`,
           description: dc.meaning || '',
-          imageUrl: dc.audioUrl || resolvedImage,
+          imageUrl: dc.featuredImage || contentImages[String(dc.id)] || (dc.slug ? contentImages[dc.slug] : null) || dc.audioUrl || resolvedImage,
         }));
       }
 
@@ -1330,7 +1363,10 @@ export class CategoriesController {
       const parentMatch = category.parent?.translations?.find((t: any) => t.language?.code === targetLang) || category.parent?.translations?.[0];
       const pSlug = category.parent?.slug;
 
-      const customImages = await this.getCustomImagesMap();
+      const [customImages, contentImages] = await Promise.all([
+        this.getCustomImagesMap(),
+        this.getContentImagesMap(),
+      ]);
       const customImg = customImages[String(category.id)] || customImages[category.slug] || null;
 
       return {
@@ -1351,14 +1387,20 @@ export class CategoriesController {
           title: t.title,
           description: t.description || null,
         })),
-        contents: category.devotionalContents.map((d: any) => ({
-          id: d.id,
-          title: d.title,
-          slug: d.slug,
-          sacredText: d.sacredText || null,
-          meaning: d.meaning || null,
-          displayOrder: d.displayOrder,
-        })),
+        contents: category.devotionalContents.map((d: any) => {
+          const dImg = d.featuredImage || contentImages[String(d.id)] || (d.slug ? contentImages[d.slug] : null) || null;
+          return {
+            id: d.id,
+            title: d.title,
+            slug: d.slug,
+            sacredText: d.sacredText || null,
+            meaning: d.meaning || null,
+            featuredImage: dImg,
+            image: dImg,
+            imageUrl: dImg,
+            displayOrder: d.displayOrder,
+          };
+        }),
         subcategories: category.subcategories.map((sub: any) => {
           const subSelectedMatch = sub.translations.find((t: any) => t.language?.code === targetLang);
           const subEnMatch = sub.translations.find((t: any) => t.language?.code === 'en');
