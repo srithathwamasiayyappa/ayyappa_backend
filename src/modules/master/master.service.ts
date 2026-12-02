@@ -314,6 +314,14 @@ export class MasterService {
           else if (targetLang === 'ml' && d.malayalam_name) localizedName = d.malayalam_name;
           else if (targetLang === 'en' && d.name) localizedName = d.name;
 
+          let parsedLinkedCategoryIds: string[] = [];
+          if (d.linked_category_ids) {
+            try {
+              const parsed = typeof d.linked_category_ids === 'string' ? JSON.parse(d.linked_category_ids) : d.linked_category_ids;
+              if (Array.isArray(parsed)) parsedLinkedCategoryIds = parsed;
+            } catch {}
+          }
+
           return {
             id: d.slug || String(d.id),
             slug: d.slug || String(d.id),
@@ -324,7 +332,7 @@ export class MasterService {
             kannadaName: d.kannada_name || '',
             hindiName: d.hindi_name || '',
             description: d.description || '',
-            category: d.category || 'popular',
+            linkedCategoryIds: parsedLinkedCategoryIds,
             image: d.image_url || '',
             imageUrl: d.image_url || '',
             isFeatured: Boolean(d.is_featured),

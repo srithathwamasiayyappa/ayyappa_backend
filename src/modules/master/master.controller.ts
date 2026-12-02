@@ -70,13 +70,17 @@ export class MasterController {
     @Query('search') search?: string,
   ) {
     const targetLang = (lang || 'en').toLowerCase().trim();
-    let deities = await this.masterService.getDeities(targetLang);
+    let deities: any[] = await this.masterService.getDeities(targetLang);
     if (featured === 'true') {
       const featList = deities.filter((d: any) => d.isFeatured);
       if (featList.length > 0) deities = featList;
     }
     if (category && category !== 'all') {
-      deities = deities.filter((d: any) => d.category === category);
+      const catLower = category.trim().toLowerCase();
+      deities = deities.filter((d: any) =>
+        Array.isArray(d.linkedCategoryIds) &&
+        d.linkedCategoryIds.some((cid: string) => String(cid).toLowerCase() === catLower)
+      );
     }
     if (search && search.trim()) {
       const q = search.trim().toLowerCase();
