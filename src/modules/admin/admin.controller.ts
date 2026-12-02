@@ -1087,9 +1087,22 @@ export class AdminController {
         const parsed = parseInt(cleanPid, 10);
 
         if (cleanPid === 'pooja' || cleanPid === 'pooja-vidhanam' || cleanPid === 'poojalu-vrathaalu' || cleanPid === '113') {
-          parentMatch = await this.prisma.contentCategory.findFirst({
-            where: { OR: [{ id: 113 }, { slug: 'pooja-vidhanam' }, { slug: 'pooja' }], parentId: null }
+          const matches = await this.prisma.contentCategory.findMany({
+            where: {
+              OR: [
+                { id: 113 },
+                { slug: 'pooja-vidhanam' },
+                { slug: 'pooja' },
+                { slug: 'poojalu-vrathaalu' },
+                { slug: { contains: 'pooja' } },
+              ],
+              parentId: null,
+            },
+            select: { id: true },
           });
+          const ids = Array.from(new Set([113, ...matches.map((m) => m.id)]));
+          targetParentCondition = { in: ids };
+          parentMatch = null;
         } else if (cleanPid === 'stotras' || cleanPid === 'divine-stotras' || cleanPid === '114' || cleanPid === '4') {
           parentMatch = await this.prisma.contentCategory.findFirst({
             where: { OR: [{ id: 114 }, { slug: 'stotras' }, { slug: 'divine-stotras' }, { id: 4 }], parentId: null }
@@ -1098,10 +1111,24 @@ export class AdminController {
           parentMatch = await this.prisma.contentCategory.findFirst({
             where: { OR: [{ id: 115 }, { slug: 'slokas' }, { slug: 'daily-slokas' }], parentId: null }
           });
-        } else if (cleanPid === 'songs' || cleanPid === 'bhajans' || cleanPid === '116') {
-          parentMatch = await this.prisma.contentCategory.findFirst({
-            where: { OR: [{ id: 116 }, { slug: 'songs' }, { slug: 'bhajans' }], parentId: null }
+        } else if (cleanPid === 'songs' || cleanPid === 'bhajans' || cleanPid === 'bhajans-songs' || cleanPid === '116' || cleanPid === '2410') {
+          const matches = await this.prisma.contentCategory.findMany({
+            where: {
+              OR: [
+                { id: 116 },
+                { id: 2410 },
+                { slug: 'songs' },
+                { slug: 'bhajans' },
+                { slug: { contains: 'bhajan' } },
+                { slug: { contains: 'song' } },
+              ],
+              parentId: null,
+            },
+            select: { id: true },
           });
+          const ids = Array.from(new Set([116, 2410, ...matches.map((m) => m.id)]));
+          targetParentCondition = { in: ids };
+          parentMatch = null;
         } else if (!isNaN(parsed) && parsed > 0) {
           parentMatch = await this.prisma.contentCategory.findUnique({ where: { id: parsed } });
         } else {
@@ -1117,7 +1144,7 @@ export class AdminController {
           });
           const allFamilyIds = [parentMatch.id, ...childCats.map(c => c.id)];
           targetParentCondition = { in: allFamilyIds };
-        } else {
+        } else if (typeof targetParentCondition !== 'object' || !('in' in targetParentCondition)) {
           targetParentCondition = -999999;
         }
       } catch (_) {
@@ -1762,18 +1789,23 @@ export class AdminController {
     const numId = parseInt(id, 10);
     if (isNaN(numId)) throw new BadRequestException('Invalid content ID');
 
-    let finalUrl = body.image.trim();
-    if (finalUrl.startsWith('data:image/')) {
-      finalUrl = this.saveBase64Image(finalUrl, 'content');
+    try {
+      let finalUrl = body.image.trim();
+      if (finalUrl.startsWith('data:image/')) {
+        finalUrl = this.saveBase64Image(finalUrl, 'content');
+      }
+
+      const existing = await this.prisma.devotionalContent.findUnique({
+        where: { id: numId },
+        select: { id: true, slug: true }
+      }).catch(() => null);
+
+      await this.saveContentImage(numId, existing?.slug, finalUrl);
+      return { success: true, imageUrl: finalUrl, featuredImage: finalUrl, image: finalUrl };
+    } catch (err: any) {
+      console.error('[uploadContentImage] Error:', err);
+      throw new BadRequestException(err?.message || 'Failed to save content image');
     }
-
-    const existing = await this.prisma.devotionalContent.findUnique({
-      where: { id: numId },
-      select: { id: true, slug: true }
-    }).catch(() => null);
-
-    await this.saveContentImage(numId, existing?.slug, finalUrl);
-    return { success: true, imageUrl: finalUrl, featuredImage: finalUrl, image: finalUrl };
   }
 
   @Delete('content/:id')
@@ -2711,37 +2743,54 @@ export class AdminController {
 
   // 11b. Specific Endpoint: Pending Account Deletion Requests
   @Get('users/deletion-requests')
-  async getDeletionRequests() {
+  async getDeletionRequests(
+    @Query('page') page: string = '1',
+    @Query('limit') limit: string = '15',
+    @Query('search') search?: string,
+  ) {
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const take = Math.min(100, Math.max(1, parseInt(limit, 10) || 15));
+    const offset = (pageNum - 1) * take;
+    const cleanSearch = (search || '').trim();
+    const like = `%${cleanSearch}%`;
+
     try {
-      const requests = await this.prisma.appUser.findMany({
-        where: {
-          deletionRequested: true,
-        },
-        orderBy: { deletionRequestedAt: 'desc' },
-      });
-      return { success: true, count: requests.length, data: requests };
+      const whereSql = cleanSearch
+        ? 'WHERE `deletion_requested` = 1 AND (`full_name` LIKE ? OR `phone_number` LIKE ? OR `email` LIKE ? OR `deletion_reason` LIKE ?)'
+        : 'WHERE `deletion_requested` = 1';
+      const params = cleanSearch ? [like, like, like, like] : [];
+
+      const countRows: any[] = await this.prisma.$queryRawUnsafe(
+        `SELECT COUNT(*) AS cnt FROM \`app_users\` ${whereSql}`,
+        ...params,
+      );
+      const total = Number(countRows?.[0]?.cnt || 0);
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        `SELECT * FROM \`app_users\` ${whereSql} ORDER BY \`deletion_requested_at\` DESC LIMIT ? OFFSET ?`,
+        ...params,
+        take,
+        offset,
+      );
+      const mapped = (Array.isArray(rows) ? rows : []).map((u: any) => ({
+        id: Number(u.id),
+        phoneNumber: u.phone_number ?? null,
+        email: u.email ?? null,
+        fullName: u.full_name ?? null,
+        isSuspended: Boolean(u.is_suspended),
+        deletionRequested: Boolean(u.deletion_requested),
+        deletionRequestedAt: u.deletion_requested_at ?? null,
+        deletionReason: u.deletion_reason ?? null,
+      }));
+      return {
+        success: true,
+        count: total,
+        total,
+        page: pageNum,
+        totalPages: Math.max(1, Math.ceil(total / take)),
+        data: mapped,
+      };
     } catch {
-      try {
-        const rows: any[] = await this.prisma.$queryRawUnsafe(
-          'SELECT * FROM `app_users` WHERE `deletion_requested` = 1 ORDER BY `deletion_requested_at` DESC',
-        );
-        const mapped = (Array.isArray(rows) ? rows : []).map((u: any) => ({
-          id: Number(u.id),
-          phoneNumber: u.phone_number ?? null,
-          email: u.email ?? null,
-          fullName: u.full_name ?? null,
-          isSuspended: Boolean(u.is_suspended),
-          isDeleted: Boolean(u.is_deleted),
-          deletionRequested: Boolean(u.deletion_requested),
-          deletionRequestedAt: u.deletion_requested_at ?? null,
-          deletionReason: u.deletion_reason ?? null,
-          createdAt: u.created_at,
-          updatedAt: u.updated_at,
-        }));
-        return { success: true, count: mapped.length, data: mapped };
-      } catch {
-        return { success: true, count: 0, data: [] };
-      }
+      return { success: true, count: 0, total: 0, page: 1, totalPages: 1, data: [] };
     }
   }
 
@@ -2765,36 +2814,53 @@ export class AdminController {
 
   // 11c. Specific Endpoint: Soft Deleted Users List
   @Get('users/soft-deleted')
-  async getSoftDeletedUsers() {
+  async getSoftDeletedUsers(
+    @Query('page') page: string = '1',
+    @Query('limit') limit: string = '15',
+    @Query('search') search?: string,
+  ) {
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const take = Math.min(100, Math.max(1, parseInt(limit, 10) || 15));
+    const offset = (pageNum - 1) * take;
+    const cleanSearch = (search || '').trim();
+    const like = `%${cleanSearch}%`;
+
     try {
-      const softDeleted = await this.prisma.appUser.findMany({
-        where: {
-          isDeleted: true,
-        },
-        orderBy: { deletedAt: 'desc' },
-      });
-      return { success: true, count: softDeleted.length, data: softDeleted };
+      const whereSql = cleanSearch
+        ? 'WHERE `is_deleted` = 1 AND (`full_name` LIKE ? OR `phone_number` LIKE ? OR `email` LIKE ? OR `deletion_reason` LIKE ?)'
+        : 'WHERE `is_deleted` = 1';
+      const params = cleanSearch ? [like, like, like, like] : [];
+
+      const countRows: any[] = await this.prisma.$queryRawUnsafe(
+        `SELECT COUNT(*) AS cnt FROM \`app_users\` ${whereSql}`,
+        ...params,
+      );
+      const total = Number(countRows?.[0]?.cnt || 0);
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        `SELECT * FROM \`app_users\` ${whereSql} ORDER BY \`deleted_at\` DESC LIMIT ? OFFSET ?`,
+        ...params,
+        take,
+        offset,
+      );
+      const mapped = (Array.isArray(rows) ? rows : []).map((u: any) => ({
+        id: Number(u.id),
+        phoneNumber: u.phone_number ?? null,
+        email: u.email ?? null,
+        fullName: u.full_name ?? null,
+        isDeleted: Boolean(u.is_deleted),
+        deletedAt: u.deleted_at ?? null,
+        deletionReason: u.deletion_reason ?? null,
+      }));
+      return {
+        success: true,
+        count: total,
+        total,
+        page: pageNum,
+        totalPages: Math.max(1, Math.ceil(total / take)),
+        data: mapped,
+      };
     } catch {
-      try {
-        const rows: any[] = await this.prisma.$queryRawUnsafe(
-          'SELECT * FROM `app_users` WHERE `is_deleted` = 1 ORDER BY `deleted_at` DESC',
-        );
-        const mapped = (Array.isArray(rows) ? rows : []).map((u: any) => ({
-          id: Number(u.id),
-          phoneNumber: u.phone_number ?? null,
-          email: u.email ?? null,
-          fullName: u.full_name ?? null,
-          isDeleted: Boolean(u.is_deleted),
-          deletedAt: u.deleted_at ?? null,
-          deletionRequested: Boolean(u.deletion_requested),
-          deletionReason: u.deletion_reason ?? null,
-          createdAt: u.created_at,
-          updatedAt: u.updated_at,
-        }));
-        return { success: true, count: mapped.length, data: mapped };
-      } catch {
-        return { success: true, count: 0, data: [] };
-      }
+      return { success: true, count: 0, total: 0, page: 1, totalPages: 1, data: [] };
     }
   }
 
@@ -3761,7 +3827,17 @@ export class AdminController {
 
   @Put('temples/:id')
   async updateTemple(@Param('id') id: string, @Body() body: any) {
-    const data = await this.templesService.updateTemple(id, body);
+    const payload = { ...body };
+    const rawImg = payload.thumbnailUrl || payload.heroImageUrl || payload.image || payload.banner;
+    if (typeof rawImg === 'string' && rawImg.startsWith('data:image/')) {
+      const savedUrl = this.saveBase64Image(rawImg, 'temples');
+      payload.thumbnailUrl = savedUrl;
+      payload.heroImageUrl = savedUrl;
+    } else if (payload.image && !payload.thumbnailUrl) {
+      payload.thumbnailUrl = payload.image;
+      payload.heroImageUrl = payload.heroImageUrl || payload.image;
+    }
+    const data = await this.templesService.updateTemple(id, payload);
     return {
       success: true,
       data,
@@ -4245,6 +4321,13 @@ export class AdminController {
     } catch (_) {
       // Column already exists or table handled elsewhere
     }
+    try {
+      await this.prisma.$executeRawUnsafe(
+        'ALTER TABLE `deities` ADD COLUMN `linked_category_ids` TEXT NULL',
+      );
+    } catch (_) {
+      // Column already exists or table handled elsewhere
+    }
     this.deityTypeColumnEnsured = true;
   }
 
@@ -4335,6 +4418,14 @@ export class AdminController {
           else if (targetLang === 'kn' && d.kannada_name) localizedName = d.kannada_name;
           else if (targetLang === 'hi' && d.hindi_name) localizedName = d.hindi_name;
 
+          let parsedLinkedCategoryIds: string[] = [];
+          if (d.linked_category_ids) {
+            try {
+              const parsed = typeof d.linked_category_ids === 'string' ? JSON.parse(d.linked_category_ids) : d.linked_category_ids;
+              if (Array.isArray(parsed)) parsedLinkedCategoryIds = parsed;
+            } catch {}
+          }
+
           return {
             id: d.slug || String(d.id),
             slug: d.slug || String(d.id),
@@ -4345,8 +4436,8 @@ export class AdminController {
             kannadaName: d.kannada_name || '',
             hindiName: d.hindi_name || '',
             description: d.description || '',
-            category: d.category || '',
             deityType: d.deity_type || '',
+            linkedCategoryIds: parsedLinkedCategoryIds,
             imageUrl: d.image_url || '',
             image: d.image_url || '',
             isFeatured: Boolean(d.is_featured),
@@ -4356,7 +4447,10 @@ export class AdminController {
         });
 
         if (catFilter && catFilter !== 'ALL') {
-          mapped = mapped.filter((d) => (d.category || '').toLowerCase() === catFilter.toLowerCase());
+          mapped = mapped.filter((d) =>
+            Array.isArray(d.linkedCategoryIds) &&
+            d.linkedCategoryIds.some((cid: string) => String(cid).toLowerCase() === catFilter.toLowerCase())
+          );
         }
         if (searchQ) {
           mapped = mapped.filter((d) =>
@@ -4451,8 +4545,9 @@ export class AdminController {
 
     try {
       await this.ensureDeityTypeColumn();
+      const linkedCatIds = Array.isArray(body.linkedCategoryIds) ? body.linkedCategoryIds : [];
       await this.prisma.$executeRawUnsafe(
-        'INSERT INTO `deities` (`slug`, `name`, `telugu_name`, `tamil_name`, `kannada_name`, `hindi_name`, `description`, `category`, `deity_type`, `image_url`, `order_index`, `is_active`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO `deities` (`slug`, `name`, `telugu_name`, `tamil_name`, `kannada_name`, `hindi_name`, `description`, `category`, `deity_type`, `linked_category_ids`, `image_url`, `order_index`, `is_active`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         slug,
         body.englishName?.trim() || body.name.trim(),
         body.teluguName?.trim() || '',
@@ -4462,6 +4557,7 @@ export class AdminController {
         body.description?.trim() || '',
         categoryVal,
         deityTypeVal,
+        JSON.stringify(linkedCatIds),
         finalImageUrl,
         orderIdx,
         isActiveVal,
@@ -4473,8 +4569,8 @@ export class AdminController {
           id: slug,
           slug,
           name: body.name.trim(),
-          category: categoryVal,
           deityType: deityTypeVal,
+          linkedCategoryIds: linkedCatIds,
           description: body.description?.trim() || '',
           imageUrl: finalImageUrl,
           displayOrder: orderIdx,
@@ -4513,7 +4609,10 @@ export class AdminController {
       imageUrl: finalImageUrl,
       displayOrder: parseInt(body.displayOrder, 10) || (deities.length + 1),
       isActive: body.isActive !== undefined ? Boolean(body.isActive) : true,
-      translations: body.translations || {}
+      translations: body.translations || {},
+      linkedCategoryIds: Array.isArray(body.linkedCategoryIds) ? body.linkedCategoryIds : [],
+      linkedSubcategoryIds: Array.isArray(body.linkedSubcategoryIds) ? body.linkedSubcategoryIds : [],
+      linkedTypeIds: Array.isArray(body.linkedTypeIds) ? body.linkedTypeIds : [],
     };
     deities.push(newDeity);
 
@@ -4555,8 +4654,17 @@ export class AdminController {
         const nextActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
 
         await this.ensureDeityTypeColumn();
+        let nextLinkedCategoryIds: string[] = [];
+        if (body.linkedCategoryIds !== undefined) {
+          nextLinkedCategoryIds = Array.isArray(body.linkedCategoryIds) ? body.linkedCategoryIds : [];
+        } else if (existing.linked_category_ids) {
+          try {
+            const parsed = typeof existing.linked_category_ids === 'string' ? JSON.parse(existing.linked_category_ids) : existing.linked_category_ids;
+            if (Array.isArray(parsed)) nextLinkedCategoryIds = parsed;
+          } catch {}
+        }
         await this.prisma.$executeRawUnsafe(
-          'UPDATE `deities` SET `name` = ?, `telugu_name` = ?, `tamil_name` = ?, `kannada_name` = ?, `hindi_name` = ?, `category` = ?, `deity_type` = ?, `description` = ?, `image_url` = ?, `order_index` = ?, `is_active` = ? WHERE `id` = ?',
+          'UPDATE `deities` SET `name` = ?, `telugu_name` = ?, `tamil_name` = ?, `kannada_name` = ?, `hindi_name` = ?, `category` = ?, `deity_type` = ?, `linked_category_ids` = ?, `description` = ?, `image_url` = ?, `order_index` = ?, `is_active` = ? WHERE `id` = ?',
           nextName,
           body.teluguName !== undefined ? body.teluguName.trim() : (existing.telugu_name || ''),
           body.tamilName !== undefined ? body.tamilName.trim() : (existing.tamil_name || ''),
@@ -4564,6 +4672,7 @@ export class AdminController {
           body.hindiName !== undefined ? body.hindiName.trim() : (existing.hindi_name || ''),
           nextCategory,
           nextDeityType,
+          JSON.stringify(nextLinkedCategoryIds),
           nextDesc,
           finalImg,
           nextOrder,
@@ -4578,8 +4687,8 @@ export class AdminController {
             id: existing.slug || String(existing.id),
             slug: existing.slug || String(existing.id),
             name: nextName,
-            category: nextCategory,
             deityType: nextDeityType,
+            linkedCategoryIds: nextLinkedCategoryIds,
             description: nextDesc,
             imageUrl: finalImg,
             displayOrder: nextOrder,
@@ -4619,6 +4728,9 @@ export class AdminController {
     }
     if (body.displayOrder !== undefined) deities[index].displayOrder = parseInt(body.displayOrder, 10);
     if (body.isActive !== undefined) deities[index].isActive = Boolean(body.isActive);
+    if (body.linkedCategoryIds !== undefined) deities[index].linkedCategoryIds = Array.isArray(body.linkedCategoryIds) ? body.linkedCategoryIds : [];
+    if (body.linkedSubcategoryIds !== undefined) deities[index].linkedSubcategoryIds = Array.isArray(body.linkedSubcategoryIds) ? body.linkedSubcategoryIds : [];
+    if (body.linkedTypeIds !== undefined) deities[index].linkedTypeIds = Array.isArray(body.linkedTypeIds) ? body.linkedTypeIds : [];
 
     await this.prisma.appSetting.update({
       where: { key: 'deities' },
