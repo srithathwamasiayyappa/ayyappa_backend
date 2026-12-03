@@ -1086,11 +1086,12 @@ export class AdminController {
         const cleanPid = String(parentId).toLowerCase().trim();
         const parsed = parseInt(cleanPid, 10);
 
-        if (cleanPid === 'pooja' || cleanPid === 'pooja-vidhanam' || cleanPid === 'poojalu-vrathaalu' || cleanPid === '113') {
+        if (cleanPid === 'pooja' || cleanPid === 'pooja-vidhanam' || cleanPid === 'poojalu-vrathaalu' || cleanPid === '113' || cleanPid === '2407') {
           const matches = await this.prisma.contentCategory.findMany({
             where: {
               OR: [
                 { id: 113 },
+                { id: 2407 },
                 { slug: 'pooja-vidhanam' },
                 { slug: 'pooja' },
                 { slug: 'poojalu-vrathaalu' },
@@ -1100,7 +1101,7 @@ export class AdminController {
             },
             select: { id: true },
           });
-          const ids = Array.from(new Set([113, ...matches.map((m) => m.id)]));
+          const ids = Array.from(new Set([113, 2407, ...matches.map((m) => m.id)]));
           targetParentCondition = { in: ids };
           parentMatch = null;
         } else if (cleanPid === 'stotras' || cleanPid === 'divine-stotras' || cleanPid === '114' || cleanPid === '4') {
