@@ -2814,6 +2814,63 @@ export class AdminController {
   }
 
   // 11c. Specific Endpoint: Soft Deleted Users List
+  @Get('users/blocked')
+  async getBlockedUsers(
+    @Query('page') page: string = '1',
+    @Query('limit') limit: string = '15',
+    @Query('search') search?: string,
+  ) {
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const take = Math.min(100, Math.max(1, parseInt(limit, 10) || 15));
+    const offset = (pageNum - 1) * take;
+    const cleanSearch = (search || '').trim();
+    const like = `%${cleanSearch}%`;
+
+    try {
+      const whereSql = cleanSearch
+        ? 'WHERE `is_suspended` = 1 AND `is_deleted` = 0 AND (`full_name` LIKE ? OR `phone_number` LIKE ? OR `email` LIKE ?)'
+        : 'WHERE `is_suspended` = 1 AND `is_deleted` = 0';
+      const params = cleanSearch ? [like, like, like] : [];
+
+      const countRows: any[] = await this.prisma.$queryRawUnsafe(
+        `SELECT COUNT(*) AS cnt FROM \`app_users\` ${whereSql}`,
+        ...params,
+      );
+      const total = Number(countRows?.[0]?.cnt || 0);
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        `SELECT * FROM \`app_users\` ${whereSql} ORDER BY \`updated_at\` DESC LIMIT ? OFFSET ?`,
+        ...params,
+        take,
+        offset,
+      );
+      const mapped = (Array.isArray(rows) ? rows : []).map((u: any) => ({
+        id: Number(u.id),
+        phoneNumber: u.phone_number ?? null,
+        email: u.email ?? null,
+        fullName: u.full_name ?? null,
+        role: u.role || 'DEVOTEE',
+        isSuspended: Boolean(u.is_suspended),
+        updatedAt: u.updated_at ?? null,
+      }));
+
+      return {
+        success: true,
+        data: mapped,
+        meta: {
+          page: pageNum,
+          limit: take,
+          totalRecords: total,
+          totalPages: Math.ceil(total / take) || 1,
+          hasNextPage: pageNum * take < total,
+          hasPreviousPage: pageNum > 1,
+        },
+      };
+    } catch (err) {
+      console.error('[Admin] getBlockedUsers error:', err);
+      return { success: true, data: [], meta: { page: pageNum, limit: take, totalRecords: 0, totalPages: 1 } };
+    }
+  }
+
   @Get('users/soft-deleted')
   async getSoftDeletedUsers(
     @Query('page') page: string = '1',

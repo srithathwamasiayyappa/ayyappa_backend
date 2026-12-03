@@ -174,7 +174,7 @@ export class AuthController {
           isSuspended: true,
           phoneNumber: cleanPhone,
           navigationAction: 'SUSPENDED',
-          message: 'Your devotee account is currently suspended. Please contact support@saranamayyappa.in.',
+          message: 'Your account is blocked. Please contact the team.',
         };
       }
       return {
@@ -247,7 +247,7 @@ export class AuthController {
       message = 'This devotee account has been deactivated. Please contact support@saranamayyappa.in.';
       navigationAction = 'DEACTIVATED';
     } else if (isSuspended) {
-      message = 'Your devotee account is currently suspended. Please contact support@saranamayyappa.in.';
+      message = 'Your account is blocked. Please contact the team.';
       navigationAction = 'SUSPENDED';
     } else if (requestedRole === 'DHARMA_KARTHA') {
       if (hasDharmaKarthaAccount) {
