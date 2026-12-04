@@ -330,13 +330,52 @@ export class UsersService {
     };
   }
 
+  private async hasVerifiedEmailOrMobile(userId: number, user: any): Promise<boolean> {
+    if (
+      Boolean(user?.mobileVerified || user?.mobile_verified) ||
+      Boolean(user?.emailVerified || user?.email_verified)
+    ) {
+      return true;
+    }
+
+    try {
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        'SELECT email_verified, mobile_verified FROM app_users WHERE id = ? LIMIT 1',
+        userId,
+      );
+      if (rows?.[0] && (Number(rows[0].email_verified) === 1 || Number(rows[0].mobile_verified) === 1)) {
+        return true;
+      }
+    } catch {
+      // Ignore if column/query differs
+    }
+
+    if (user?.email || user?.phoneNumber) {
+      try {
+        const verifiedIdentity = await (this.prisma as any).authIdentity?.findFirst?.({
+          where: {
+            userId,
+            provider: { in: ['GOOGLE', 'APPLE', 'EMAIL', 'PHONE'] },
+          },
+          select: { id: true },
+        });
+        if (verifiedIdentity) return true;
+      } catch {
+        // Ignore if authIdentity table is unavailable
+      }
+    }
+
+    return false;
+  }
+
   async createUserPassword(userId: number, password: string, confirmPassword: string) {
     validatePasswordPolicy(password, confirmPassword);
     const user = await this.prisma.appUser.findUnique({ where: { id: userId } });
     if (!user || user.isDeleted) {
       throw new NotFoundException('User profile not found.');
     }
-    if (!(user as any).mobileVerified && !(user as any).emailVerified) {
+    const isContactVerified = await this.hasVerifiedEmailOrMobile(userId, user);
+    if (!isContactVerified) {
       throw new BadRequestException(
         'Please verify either your email address or mobile number before setting a password.',
       );
@@ -358,7 +397,8 @@ export class UsersService {
     if (!user || user.isDeleted) {
       throw new NotFoundException('User profile not found.');
     }
-    if (!(user as any).mobileVerified && !(user as any).emailVerified) {
+    const isContactVerified = await this.hasVerifiedEmailOrMobile(userId, user);
+    if (!isContactVerified) {
       throw new BadRequestException(
         'Please verify either your email address or mobile number before updating your password.',
       );

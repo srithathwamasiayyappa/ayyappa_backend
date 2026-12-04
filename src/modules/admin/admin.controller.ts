@@ -3282,38 +3282,78 @@ export class AdminController {
       }
 
       // Also include registered Dharma Kartha users who haven't created a temple membership yet
-      const dkUserWhere: any = {
-        isDeleted: false,
-        OR: [
-          { userRoles: { some: { role: { code: 'DHARMA_KARTHA' } } } },
-          { dharmaKarthaStatus: { not: 'NONE' } },
-        ],
-      };
-      if (acctFilter === 'ACTIVE') dkUserWhere.isSuspended = false;
-      if (acctFilter === 'INACTIVE') dkUserWhere.isSuspended = true;
-      if (search && search.trim()) {
-        const q = search.trim();
-        dkUserWhere.AND = [
-          {
-            OR: [
-              { fullName: { contains: q } },
-              { phoneNumber: { contains: q } },
-              { email: { contains: q } },
-              { city: { contains: q } },
-              { state: { contains: q } },
-            ],
-          },
-        ];
+      let dkUsers: any[] = [];
+      try {
+        const dkUserWhere: any = {
+          isDeleted: false,
+          OR: [
+            { userRoles: { some: { role: { code: 'DHARMA_KARTHA' } } } },
+            { dharmaKarthaStatus: { not: 'NONE' } },
+          ],
+        };
+        if (acctFilter === 'ACTIVE') dkUserWhere.isSuspended = false;
+        if (acctFilter === 'INACTIVE') dkUserWhere.isSuspended = true;
+        if (search && search.trim()) {
+          const q = search.trim();
+          dkUserWhere.AND = [
+            {
+              OR: [
+                { fullName: { contains: q } },
+                { phoneNumber: { contains: q } },
+                { email: { contains: q } },
+                { city: { contains: q } },
+                { state: { contains: q } },
+              ],
+            },
+          ];
+        }
+        dkUsers = await this.prisma.appUser.findMany({
+          where: dkUserWhere,
+          orderBy: { id: 'desc' },
+        });
+        dbReachable = true;
+      } catch (dkUserErr) {
+        console.warn('[AdminController.getDharmaKarthas] Prisma dkUsers query failed, using raw SQL DB query:', (dkUserErr as any)?.message);
+        try {
+          const rows: any[] = await this.prisma.$queryRawUnsafe(
+            `SELECT DISTINCT u.id, u.full_name AS fullName, u.phone_number AS phoneNumber, u.email, u.city, u.state, u.profile_image_url AS profileImageUrl, u.created_at AS createdAt, u.is_suspended AS isSuspended, u.dharma_kartha_status AS dharmaKarthaStatus
+             FROM app_users u
+             LEFT JOIN user_roles ur ON ur.user_id = u.id
+             LEFT JOIN roles r ON r.id = ur.role_id
+             WHERE u.is_deleted = 0
+               AND (r.code = 'DHARMA_KARTHA' OR u.dharma_kartha_status <> 'NONE')
+             ORDER BY u.id DESC`,
+          );
+          dkUsers = rows || [];
+          dbReachable = true;
+        } catch {
+          const rows: any[] = await this.prisma.$queryRawUnsafe(
+            `SELECT id, full_name AS fullName, phone_number AS phoneNumber, email, city, state, profile_image_url AS profileImageUrl, created_at AS createdAt, is_suspended AS isSuspended, dharma_kartha_status AS dharmaKarthaStatus
+             FROM app_users
+             WHERE is_deleted = 0 AND dharma_kartha_status <> 'NONE'
+             ORDER BY id DESC`,
+          );
+          dkUsers = rows || [];
+          dbReachable = true;
+        }
       }
-      const dkUsers = await this.prisma.appUser.findMany({
-        where: dkUserWhere,
-        orderBy: { id: 'desc' },
-      });
-      dbReachable = true;
+
+      const searchLower = search && search.trim() ? search.trim().toLowerCase() : '';
       for (const u of dkUsers) {
-        if (!userMap.has(u.id)) {
-          userMap.set(u.id, {
-            id: u.id,
+        const uid = Number(u.id);
+        const suspended = Boolean(u.isSuspended);
+        if (acctFilter === 'ACTIVE' && suspended) continue;
+        if (acctFilter === 'INACTIVE' && !suspended) continue;
+        if (searchLower) {
+          const hay = [u.fullName, u.phoneNumber, u.email, u.city, u.state]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(searchLower)) continue;
+        }
+        if (!userMap.has(uid)) {
+          userMap.set(uid, {
+            id: uid,
             fullName: u.fullName || 'Dharma Kartha',
             phoneNumber: u.phoneNumber,
             email: u.email,
@@ -3321,8 +3361,8 @@ export class AdminController {
             state: u.state || 'Telangana',
             profileImageUrl: u.profileImageUrl || '/images/ayyappa-icon.jpg',
             createdAt: u.createdAt,
-            isSuspended: u.isSuspended,
-            status: u.isSuspended ? 'INACTIVE' : 'ACTIVE',
+            isSuspended: suspended,
+            status: suspended ? 'INACTIVE' : 'ACTIVE',
             membershipRole: 'OWNER',
             membershipStatus: u.dharmaKarthaStatus || 'PENDING',
             temples: [],
@@ -3348,21 +3388,18 @@ export class AdminController {
           totalPages: Math.ceil(allRecords.length / take) || 1,
         },
       };
-    } catch {
-      // Offline / development dynamic fallback with full structured records from DharmaKarthaService
-      const devRecords = await this.dkService.getAdminDharmaKarthasWithDetails(search);
-      const total = devRecords.length;
-      const paginated = devRecords.slice(skip, skip + take);
-
+    } catch (err: any) {
+      console.error('[AdminController.getDharmaKarthas] Failed to query Dharma Karthas:', err?.message);
       return {
-        success: true,
-        data: paginated,
-        total,
+        success: false,
+        data: [],
+        total: 0,
+        message: err?.message || 'Failed to load Dharma Kartha records from database.',
         meta: {
           page: pageNum,
           limit: take,
-          totalRecords: total,
-          totalPages: Math.ceil(total / take) || 1,
+          totalRecords: 0,
+          totalPages: 1,
         },
       };
     }
