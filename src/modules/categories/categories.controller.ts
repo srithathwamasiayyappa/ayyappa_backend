@@ -1,74 +1,6 @@
 import { Controller, Get, Post, Put, Param, Query, Body, BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
-
-const SERVICE_LOCALIZATIONS: Record<string, Record<string, { title: string; sub: string }>> = {
-  te: {
-    pooja: { title: 'పూజా విధానము', sub: 'దశలవారీగా పవిత్ర పూజా విధానాలు' },
-    stotras: { title: 'దివ్య స్తోత్రాలు', sub: 'పవిత్ర స్తోత్రాలు & కవచాలు' },
-    slokas: { title: 'నిత్య శ్లోకాలు', sub: 'ధ్యానం & ప్రార్థన శ్లోకాలు' },
-    bhajans: { title: 'భజనలు & కీర్తనలు', sub: 'భక్తి కీర్తనలు & గీతాలు' },
-    darshan: { title: 'ప్రత్యక్ష దర్శనం', sub: 'నిత్య ఆలయ ప్రత్యక్ష ప్రసారాలు' },
-    panchangam: { title: 'పంచాంగం', sub: 'శుభ సమయాలు & ముహూర్తాలు' },
-    festivals: { title: 'ఆలయ ఉత్సవాలు', sub: 'వార్షిక ఉత్సవాలు & వేడుకలు' },
-    temples: { title: 'పుణ్యక్షేత్రాలు', sub: 'ప్రసిద్ధ క్షేత్రాలు & దర్శనీయ స్థలాలు' },
-    annadanam: { title: 'అన్నదాన సేవ', sub: 'నిత్యాన్నదానం & సమర్పణ' },
-  },
-  kn: {
-    pooja: { title: 'ಪೂಜಾ ವಿಧಾನ', sub: 'ಹಂತ-ಹಂತದ ಪವಿತ್ರ ವಿಧಿವಿಧಾನಗಳು' },
-    stotras: { title: 'ದಿವ್ಯ ಸ್ತೋತ್ರಗಳು', sub: 'ಪವಿತ್ರ ಸ್ತೋತ್ರಗಳು & ಕವಚಗಳು' },
-    slokas: { title: 'ನಿತ್ಯ ಶ್ಲೋಕಗಳು', sub: 'ಧ್ಯಾನ & ಪ್ರಾರ್ಥನಾ ಶ್ಲೋಕಗಳು' },
-    bhajans: { title: 'ಭಜನೆಗಳು & ಕೀರ್ತನೆಗಳು', sub: 'ಭಕ್ತಿ ಗೀತೆಗಳು & ಸಂಕೀರ್ತನೆ' },
-    darshan: { title: 'ಲೈವ್ ದರ್ಶನ', sub: 'ದೈನಂದಿನ ದೇವಾಲಯ ನೇರಪ್ರಸಾರ' },
-    panchangam: { title: 'ಪಂಚಾಂಗ', sub: 'ಶುಭ ಮುಹೂರ್ತಗಳು & ತಿಥಿಗಳು' },
-    festivals: { title: 'ದೇವಾಲಯ ಉತ್ಸವಗಳು', sub: 'ವಾರ್ಷಿಕ ಹಬ್ಬಗಳು & ಆಚರಣೆಗಳು' },
-    temples: { title: 'ಪುಣ್ಯಕ್ಷೇತ್ರಗಳು', sub: 'ಪವಿತ್ರ ದೇವಾಲಯಗಳು & ಯಾತ್ರೆಗಳು' },
-    annadanam: { title: 'ಅನ್ನದಾನ ಸೇವೆ', sub: 'ಅನ್ನದಾನ ಅರ್ಪಣೆ & ಸೇವೆ' },
-  },
-  ta: {
-    pooja: { title: 'பூஜா விதானம்', sub: 'படிப்படியான புனித வழிபாட்டு முறைகள்' },
-    stotras: { title: 'திவ்ய ஸ்தோத்திரங்கள்', sub: 'புனித துதிகள் & கவசங்கள்' },
-    slokas: { title: 'நித்ய ஸ்லோகங்கள்', sub: 'தியானம் & பிரார்த்தனை சுலோகங்கள்' },
-    bhajans: { title: 'பஜனைகள் & பாடல்கள்', sub: 'பக்திப் பாடல்கள் & கீர்த்தனைகள்' },
-    darshan: { title: 'நேரலை தரிசனம்', sub: 'தினசரி கோயில் நேரலை ஒளிபரப்பு' },
-    panchangam: { title: 'பஞ்சாங்கம்', sub: 'சுப நேரங்கள் & திதிகள்' },
-    festivals: { title: 'திருவிழாக்கள்', sub: 'ஆண்டு திருவிழாக்கள் & கொண்டாட்டங்கள்' },
-    temples: { title: 'புண்ணிய தலங்கள்', sub: 'புனித கோயில்கள் & யாத்திரைகள்' },
-    annadanam: { title: 'அன்னதான சேவை', sub: 'அன்னதான அர்ப்பணிப்பு & சேவை' },
-  },
-  hi: {
-    pooja: { title: 'पूजा विधान', sub: 'चरणबद्ध पवित्र अनुष्ठान एवं पूजा' },
-    stotras: { title: 'दिव्य स्तोत्र', sub: 'पवित्र स्तोत्र एवं मंत्र' },
-    slokas: { title: 'नित्य श्लोक', sub: 'ध्यान एवं प्रार्थना श्लोक' },
-    bhajans: { title: 'भजन एवं कीर्तन', sub: 'भक्ति संगीत एवं आरतियां' },
-    darshan: { title: 'लाइव दर्शन', sub: 'दैनिक मंदिर लाइव प्रसारण' },
-    panchangam: { title: 'पंचांग', sub: 'शुभ मुहूर्त एवं तिथियां' },
-    festivals: { title: 'मंदिर उत्सव', sub: 'वार्षिक उत्सव एवं पर्व' },
-    temples: { title: 'पुण्य क्षेत्र व मंदिर', sub: 'पवित्र तीर्थ स्थल एवं धाम' },
-    annadanam: { title: 'अन्नदान सेवा', sub: 'भोजन सेवा एवं दान' },
-  },
-  ml: {
-    pooja: { title: 'പൂജാ വിധി', sub: 'ഘട്ടം ഘട്ടമായുള്ള വിശുദ്ധ കർമ്മങ്ങൾ' },
-    stotras: { title: 'ദിവ്യ സ്തോത്രങ്ങൾ', sub: 'വിശുദ്ധ സ്തോത്രങ്ങൾ & കീർത്തനങ്ങൾ' },
-    slokas: { title: 'നിത്യ ശ്ലോകങ്ങൾ', sub: 'പ്രാർത്ഥനാ ശ്ലോകങ്ങൾ' },
-    bhajans: { title: 'ഭജനകളും ഗാനങ്ങളും', sub: 'ഭക്തിഗാനങ്ങൾ' },
-    darshan: { title: 'തത്സമയ ദർശനം', sub: 'ദിവസേനയുള്ള തത്സമയ സംപ്രേക്ഷണം' },
-    panchangam: { title: 'പഞ്ചാംഗം', sub: 'ശുഭ മുഹൂർത്തങ്ങൾ' },
-    festivals: { title: 'ക്ഷേത്രോത്സവങ്ങൾ', sub: 'വാർഷിക ആഘോഷങ്ങൾ' },
-    temples: { title: 'പുണ്യക്ഷേത്രങ്ങൾ', sub: 'തീർത്ഥാടന കേന്ദ്രങ്ങൾ' },
-    annadanam: { title: 'അന്നദാന സേവ', sub: 'അന്നദാന സമർപ്പണം' },
-  },
-  en: {
-    pooja: { title: 'Pooja Vidhanam', sub: 'Step-by-step sacred rituals' },
-    stotras: { title: 'Divine Stotras', sub: 'Sacred Hymns & Chants' },
-    slokas: { title: 'Daily Slokas', sub: 'Verses for Meditation' },
-    bhajans: { title: 'Bhajans & Songs', sub: 'Devotional Melodies' },
-    darshan: { title: 'Live Darshan', sub: 'Daily Temple Streams' },
-    panchangam: { title: 'Panchangam', sub: 'Auspicious Timings' },
-    festivals: { title: 'Temple Festivals', sub: 'Annual Celebrations' },
-    temples: { title: 'Sacred Temples', sub: 'Shrines & Pilgrimages' },
-    annadanam: { title: 'Annadanam Seva', sub: 'Meal Offering & Seva' },
-  },
-};
+import { Public, AdminOnly } from '../../common/security/decorators';
 
 @Controller('categories')
 export class CategoriesController {
@@ -205,11 +137,19 @@ export class CategoriesController {
     };
   }
 
-  // 1. Devotional Services & Categories Endpoint (Direct from MySQL with server-side search and multi-language support)
+  // 1. Devotional Services & Categories Endpoint (Direct from MySQL with server-side search, status filter, pagination and multi-language support)
+  @Public()
   @Get('services')
-  async getCategoryServices(@Query('search') search?: string, @Query('lang') lang?: string) {
+  async getCategoryServices(
+    @Query('search') search?: string,
+    @Query('lang') lang?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('status') status?: string,
+  ) {
     const q = search && search.trim() !== '' ? search.trim().toLowerCase() : null;
     const targetLang = (lang || 'en').toLowerCase().trim();
+    let allItems: any[] = [];
 
     // Load category translations from content_categories table in DB
     let dbCategoryTranslations: Record<string, { title: string; desc: string }> = {};
@@ -226,6 +166,19 @@ export class CategoriesController {
               title: trans.title,
               desc: trans.description || '',
             };
+            if (cat.slug === 'pooja-vidhanam') dbCategoryTranslations['pooja'] = dbCategoryTranslations[cat.slug];
+            if (cat.slug === 'divine-stotras') dbCategoryTranslations['stotras'] = dbCategoryTranslations[cat.slug];
+            if (cat.slug === 'daily-slokas') dbCategoryTranslations['slokas'] = dbCategoryTranslations[cat.slug];
+            if (cat.slug === 'bhajans-songs') {
+              dbCategoryTranslations['bhajans'] = dbCategoryTranslations[cat.slug];
+              dbCategoryTranslations['songs'] = dbCategoryTranslations[cat.slug];
+            }
+            if (cat.slug === 'temple-darshan') dbCategoryTranslations['darshan'] = dbCategoryTranslations[cat.slug];
+            if (cat.slug === 'sacred-temples') dbCategoryTranslations['temples'] = dbCategoryTranslations[cat.slug];
+            if (cat.slug === 'associated-sevas') {
+              dbCategoryTranslations['sevas'] = dbCategoryTranslations[cat.slug];
+              dbCategoryTranslations['annadanam'] = dbCategoryTranslations[cat.slug];
+            }
           }
         });
       }
@@ -253,19 +206,12 @@ export class CategoriesController {
           sub: dbSettingsTranslations[sId].sub || origSub || '',
         };
       }
-      // 2. DB content_categories translations
+      // 2. DB content_categories translations (purely fetched from MySQL)
       const matchedCat = Object.keys(dbCategoryTranslations).find((k) => k === sId || k.startsWith(sId) || sId.startsWith(k));
       if (matchedCat && dbCategoryTranslations[matchedCat]?.title) {
         return {
           title: dbCategoryTranslations[matchedCat].title,
-          sub: SERVICE_LOCALIZATIONS[targetLang]?.[sId]?.sub || origSub || '',
-        };
-      }
-      // 3. Multi-language localization dictionary
-      if (SERVICE_LOCALIZATIONS[targetLang]?.[sId]) {
-        return {
-          title: SERVICE_LOCALIZATIONS[targetLang][sId].title,
-          sub: SERVICE_LOCALIZATIONS[targetLang][sId].sub,
+          sub: dbCategoryTranslations[matchedCat].desc || origSub || '',
         };
       }
       return { title: origTitle, sub: origSub || '' };
@@ -288,9 +234,10 @@ export class CategoriesController {
                 serviceId: item.serviceId,
                 title: localized.title,
                 sub: localized.sub,
-                icon: item.icon || 'Sparkles',
                 url: item.url || '/subcategories',
-                artwork: item.artwork || item.image || '',
+                artwork: (item.artwork && item.artwork.includes('art-darshan-trans.png'))
+                  ? '/images/categories/art-live-trans.png'
+                  : (item.artwork || item.image || (item.serviceId === 'darshan' ? '/images/categories/art-live-trans.png' : '')),
                 displayOrder: item.displayOrder,
                 isActive: item.isActive ?? true,
               };
@@ -305,11 +252,7 @@ export class CategoriesController {
           }
 
           if (mapped.length > 0) {
-            return {
-              success: true,
-              data: mapped,
-              count: mapped.length,
-            };
+            allItems = mapped;
           }
         }
       }
@@ -333,11 +276,7 @@ export class CategoriesController {
               (s.serviceId && s.serviceId.toLowerCase().includes(q))
             );
           }
-          return {
-            success: true,
-            data: filtered,
-            count: filtered.length,
-          };
+          allItems = filtered;
         }
       }
     } catch (err: any) {
@@ -360,31 +299,157 @@ export class CategoriesController {
             serviceId: cat.slug,
             title: trans?.title || cat.slug,
             sub: trans?.description || '',
-            icon: 'Sparkles',
             url: '/subcategories',
             artwork: '',
             displayOrder: cat.displayOrder,
             isActive: true,
           };
         });
-        return {
-          success: true,
-          data: mapped,
-          count: mapped.length,
-        };
+        allItems = mapped;
       }
     } catch (err: any) {
       console.warn('[Categories] content_categories fallback notice:', err?.message || err);
     }
 
+    // Apply status filter if provided and deduplicate alias slugs per canonical service
+    const canonicalGroupMap: Record<string, string> = {
+      pooja: 'pooja',
+      'pooja-vidhanam': 'pooja',
+      stotras: 'stotras',
+      'divine-stotras': 'stotras',
+      slokas: 'slokas',
+      'daily-slokas': 'slokas',
+      songs: 'bhajans',
+      bhajans: 'bhajans',
+      'bhajans-songs': 'bhajans',
+      darshan: 'darshan',
+      live: 'darshan',
+      'live-streams': 'darshan',
+      'temple-darshan': 'darshan',
+      festivals: 'festivals',
+      temples: 'temples',
+      'sacred-temples': 'temples',
+      sevas: 'annadanam',
+      annadanam: 'annadanam',
+      'associated-sevas': 'annadanam',
+    };
+    const seenCanonical = new Set<string>();
+    let finalItems = allItems.filter((item: any) => {
+      const sId = (item.serviceId || item.id || '').toLowerCase().trim();
+      const canonical = canonicalGroupMap[sId];
+      if (!canonical || seenCanonical.has(canonical)) return false;
+      seenCanonical.add(canonical);
+      return true;
+    });
+
+    // Attach dynamic subcategoriesCount from MySQL DB before pagination
+    try {
+      const allSubs = await this.prisma.contentCategory.findMany({
+        where: { parentId: { not: null }, isArchived: false },
+        select: { id: true, slug: true, parentId: true }
+      });
+
+      const rootFamilyMap: { [id: number]: string } = {
+        113: 'pooja', 25: 'pooja', 120: 'pooja', 130: 'pooja', 26: 'pooja', 27: 'pooja', 28: 'pooja', 3: 'pooja', 117: 'pooja', 7: 'pooja', 6: 'pooja', 122: 'pooja', 229: 'pooja',
+        114: 'stotras', 21: 'stotras', 52: 'stotras', 4: 'stotras',
+        115: 'slokas',
+        116: 'bhajans', 2311: 'bhajans', 11: 'bhajans', 93: 'bhajans',
+        2312: 'darshan',
+        2313: 'festivals',
+        2314: 'temples',
+        2315: 'annadanam'
+      };
+
+      const countsMap: Record<string, number> = {
+        pooja: 0,
+        stotras: 0,
+        slokas: 0,
+        bhajans: 0,
+        darshan: 0,
+        panchangam: 0,
+        festivals: 0,
+        temples: 0,
+        annadanam: 0
+      };
+
+      for (const item of allSubs) {
+        const pid = Number(item.parentId);
+        const slug = (item.slug || '').toLowerCase();
+        if (rootFamilyMap[pid]) {
+          countsMap[rootFamilyMap[pid]] = (countsMap[rootFamilyMap[pid]] || 0) + 1;
+        } else if (pid === 113 || slug.includes('pooja') || slug.includes('vratham')) {
+          countsMap['pooja'] = (countsMap['pooja'] || 0) + 1;
+        } else if (pid === 114 || slug.includes('stotra') || slug.includes('ashtottar')) {
+          countsMap['stotras'] = (countsMap['stotras'] || 0) + 1;
+        } else if (pid === 115 || slug.includes('sloka')) {
+          countsMap['slokas'] = (countsMap['slokas'] || 0) + 1;
+        } else if (pid === 116 || pid === 2311 || slug.includes('song') || slug.includes('bhajan') || slug.includes('gosha') || slug.includes('harathi')) {
+          countsMap['bhajans'] = (countsMap['bhajans'] || 0) + 1;
+        } else if (pid === 2312 || slug.includes('darshan') || slug.includes('stream')) {
+          countsMap['darshan'] = (countsMap['darshan'] || 0) + 1;
+        } else if (pid === 6 || slug.includes('panchang')) {
+          countsMap['panchangam'] = (countsMap['panchangam'] || 0) + 1;
+        } else if (pid === 2313 || slug.includes('festiv')) {
+          countsMap['festivals'] = (countsMap['festivals'] || 0) + 1;
+        } else if (pid === 2314 || slug.includes('temple')) {
+          countsMap['temples'] = (countsMap['temples'] || 0) + 1;
+        } else if (pid === 2315 || slug.includes('annadan') || slug.includes('donat')) {
+          countsMap['annadanam'] = (countsMap['annadanam'] || 0) + 1;
+        }
+      }
+      countsMap['songs'] = countsMap['bhajans'];
+      countsMap['live-streams'] = countsMap['darshan'];
+      countsMap['donations'] = countsMap['annadanam'];
+
+      for (const s of finalItems) {
+        const k = (s.serviceId || s.id || '').toLowerCase();
+        s.subcategoriesCount = countsMap[k] ?? 0;
+      }
+    } catch (e) {
+      console.warn('[Categories] Failed to compute subcategoriesCount:', e);
+    }
+
+    if (status && status !== 'all') {
+      if (status === 'active') {
+        finalItems = finalItems.filter((i: any) => (i.status === 'active' || (!i.status && i.isActive !== false)));
+      } else if (status === 'coming_soon') {
+        finalItems = finalItems.filter((i: any) => i.status === 'coming_soon');
+      } else if (status === 'inactive') {
+        finalItems = finalItems.filter((i: any) => (i.status === 'inactive' || (!i.status && i.isActive === false)));
+      }
+    }
+
+    const totalCount = finalItems.length;
+    const pageNum = page ? Math.max(1, parseInt(page, 10) || 1) : 1;
+    const limitNum = limit ? Math.max(1, parseInt(limit, 10) || 10) : (page ? 10 : (totalCount || 10));
+    const totalPages = Math.ceil(totalCount / limitNum) || 1;
+
+    let pagedData = finalItems;
+    if (page || limit) {
+      const startIndex = (pageNum - 1) * limitNum;
+      pagedData = finalItems.slice(startIndex, startIndex + limitNum);
+    }
+
+    pagedData.forEach((item: any) => {
+      delete item.icon;
+    });
+
     return {
       success: true,
-      data: [],
-      count: 0,
+      data: pagedData,
+      count: pagedData.length,
+      total: totalCount,
+      meta: {
+        page: pageNum,
+        limit: limitNum,
+        totalRecords: totalCount,
+        totalPages: totalPages
+      }
     };
   }
 
   // 1b. Devotional Service By ID Endpoint
+  @Public()
   @Get('services/:id')
   async getCategoryServiceById(@Param('id') id: string) {
     const list = await this.getCategoryServices();
@@ -396,11 +461,14 @@ export class CategoriesController {
         message: `Devotional service '${id}' not found.`,
       };
     }
+    delete service.icon;
     return {
       success: true,
       data: service,
     };
   }
+
+  @Public()
 
   @Get()
   async getCategories(@Query('lang') lang = 'en', @Query('search') search?: string) {
@@ -455,6 +523,7 @@ export class CategoriesController {
   }
 
   // 1b. Stotras Public API List (filtered by parent stotras, strictly from DB)
+  @Public()
   @Get('stotras')
   async getStotras(
     @Query('lang') lang = 'te',
@@ -562,6 +631,7 @@ export class CategoriesController {
   }
 
   // 1b-detail. Stotra Detail API by slug or ID
+  @Public()
   @Get('stotras/:slugOrId')
   async getStotraDetail(
     @Param('slugOrId') slugOrId: string,
@@ -617,6 +687,7 @@ export class CategoriesController {
   }
 
   // 1c. Devotional Subcategories Endpoint (Direct from MySQL with parent, deity, search & server-side filter)
+  @Public()
   @Get('subcategories')
   async getSubcategories(
     @Query('parent') parent?: string,
@@ -706,6 +777,25 @@ export class CategoriesController {
         this.getDbDeities(),
       ]);
 
+      // Fetch explicit Admin Panel deity links (devotional_content_deities) safely via SQL
+      const contentDeitiesMap: Record<number, Array<{ id: string; slug: string; name: string }>> = {};
+      try {
+        const rows: any[] = await this.prisma.$queryRawUnsafe(`
+          SELECT dcd.devotional_content_id AS contentId, d.id AS deityId, d.slug AS deitySlug, d.name AS deityName
+          FROM devotional_content_deities dcd
+          INNER JOIN deities d ON d.id = dcd.deity_id
+        `);
+        for (const r of rows || []) {
+          const cid = Number(r.contentId);
+          if (!contentDeitiesMap[cid]) contentDeitiesMap[cid] = [];
+          contentDeitiesMap[cid].push({
+            id: String(r.deityId),
+            slug: String(r.deitySlug || '').toLowerCase(),
+            name: String(r.deityName || '').toLowerCase(),
+          });
+        }
+      } catch (_) {}
+
       if (items && items.length > 0) {
         let mappedItems = items.map((cat) => {
           const preferred = cat.translations.find((t: any) => t.language?.code === targetLang) || cat.translations[0];
@@ -715,7 +805,20 @@ export class CategoriesController {
 
           const titleFormatted = cat.slug.replace(/-/g, ' ').replace(/\b\w/g, (l: string) => l.toUpperCase());
           const finalTitle = preferred?.title && preferred.title !== cat.slug ? preferred.title : titleFormatted;
+
+          // Collect explicit DB deity links from Admin Panel (devotional_content_deities)
+          const linkedDeities: Array<{ id: string; slug: string; name: string }> = [];
+          if (Array.isArray(cat.devotionalContents)) {
+            for (const dc of cat.devotionalContents as any[]) {
+              const links = contentDeitiesMap[Number(dc.id)];
+              if (Array.isArray(links)) {
+                linkedDeities.push(...links);
+              }
+            }
+          }
+
           const deityResolved = this.resolveDeityFromDb(cat.slug, finalTitle, dbDeities);
+          const primaryLinked = linkedDeities[0];
 
           // Pure database-driven count: actual devotional contents or child subcategories from DB
           const count = cat.devotionalContents?.length || cat.subcategories?.length || 0;
@@ -739,8 +842,9 @@ export class CategoriesController {
             badge: null,
             badgeClass: null,
             filterTag: null,
-            deityId: deityResolved.deityId,
-            deityName: deityResolved.deityName,
+            deityId: primaryLinked ? primaryLinked.slug.replace(/^(lord-|goddess-|sri-)/, '') : deityResolved.deityId,
+            deityName: primaryLinked ? primaryLinked.name : deityResolved.deityName,
+            linkedDeities,
             type: cat.isAudio
               ? 'Audio / Bhajan'
               : pSlug === 'pooja'
@@ -753,28 +857,40 @@ export class CategoriesController {
           };
         });
 
-        // 1. Server-side Deity Filtering
+        // 1. Server-side Deity Filtering (strictly matches Admin-linked DevotionalContentDeity or explicit deity slug/title)
         if (deity && deity !== 'all') {
-          const normDeity = deity.toLowerCase().replace(/^(lord-|goddess-)/, '');
-          mappedItems = mappedItems.filter((item) => {
-            const itemD = (item.deityId || '').toLowerCase().replace(/^(lord-|goddess-)/, '');
+          const rawDeity = deity.toLowerCase().trim();
+          const normDeity = rawDeity.replace(/^(lord-|goddess-|sri-)/, '');
+          mappedItems = mappedItems.filter((item: any) => {
+            const itemD = (item.deityId || '').toLowerCase().replace(/^(lord-|goddess-|sri-)/, '');
             const itemSlug = (item.slug || '').toLowerCase();
             const itemTitle = (item.title || '').toLowerCase();
             const pSlug = (item.parentSlug || '').toLowerCase();
             const pTitle = (item.parentTitle || '').toLowerCase();
 
-            // Universal all-deity daily slokas (like Morning, Meal, Night Prayers, Nithya Paarayana)
+            // Check explicit DB links from DevotionalContentDeity (set in Admin Panel)
+            const hasDbDeityLink = Array.isArray(item.linkedDeities) && item.linkedDeities.some((ld: any) => {
+              const ldSlug = (ld.slug || '').replace(/^(lord-|goddess-|sri-)/, '');
+              return (
+                ld.id === rawDeity ||
+                ld.slug === rawDeity ||
+                ldSlug === normDeity ||
+                (ld.name || '').includes(normDeity)
+              );
+            });
+            if (hasDbDeityLink) return true;
+
+            // Only explicitly universal daily prayers (never arbitrary itemD === 'all')
             const isUniversal =
               itemSlug.includes('nithya-paarayana') ||
               itemSlug.includes('morning-prayers') ||
               itemSlug.includes('meal-prayers') ||
               itemSlug.includes('night-prayers') ||
-              itemD === 'all' ||
               itemSlug === 'nithya-paarayana-shlokamulu';
 
             return (
               isUniversal ||
-              itemD === normDeity ||
+              (itemD !== 'all' && itemD === normDeity) ||
               itemSlug.includes(normDeity) ||
               itemTitle.includes(normDeity) ||
               pSlug.includes(normDeity) ||
@@ -838,6 +954,7 @@ export class CategoriesController {
   }
 
   // 1c-detail. Devotional Subcategory Detail Endpoint (100% DB-driven)
+  @Public()
   @Get('subcategories/:slugOrId')
   async getSubcategoryDetail(
     @Param('slugOrId') slugOrId: string,
@@ -880,6 +997,62 @@ export class CategoriesController {
       ]);
 
       if (!category) {
+        const dc = await this.prisma.devotionalContent.findFirst({
+          where: { OR: orWhere },
+          include: {
+            category: {
+              include: {
+                parent: { include: { translations: { include: { language: true } } } },
+                translations: { include: { language: true } },
+              },
+            },
+          },
+        });
+
+        if (dc) {
+          const catPref = dc.category?.translations?.find((t: any) => t.language?.code === targetLang) || dc.category?.translations?.[0];
+          const dcText = dc.sacredText || dc.lyrics || dc.meaning || dc.instructions || '';
+          const dcDeity = this.resolveDeityFromDb(dc.slug || String(dc.id), dc.title || '', dbDeities);
+          const dcImg = customImages[String(dc.id)] || (dc.slug ? customImages[dc.slug] : null) || dc.featuredImage || customImages[String(dc.categoryId)] || null;
+
+          return {
+            success: true,
+            data: {
+              id: dc.slug || String(dc.id),
+              rawId: dc.id,
+              slug: dc.slug || String(dc.id),
+              category: dc.category?.slug || 'pooja',
+              parentSlug: dc.category?.slug || 'pooja',
+              parentTitle: catPref?.title || dc.category?.slug || '',
+              title: dc.title,
+              titleTelugu: dc.title,
+              titleEnglish: dc.title,
+              subtitle: (dc.meaning || dcText)?.split('\n')[0]?.slice(0, 150) || '',
+              overview: dc.meaning || dcText,
+              description: dcText,
+              fullScriptureText: dc.sacredText || dc.lyrics || dcText,
+              lyrics: dc.lyrics || dc.sacredText || dcText,
+              transliteration: '',
+              meaning: dc.meaning || '',
+              instructionNote: dc.instructions || '',
+              heroImage: dcImg,
+              deityId: dcDeity.deityId,
+              deityName: dcDeity.deityName,
+              deityTelugu: dcDeity.deityTelugu,
+              children: [],
+              procedure: dcText
+                ? [{ step: 1, title: dc.title, desc: dc.meaning || dc.instructions || '', mantra: dc.sacredText || dc.lyrics || dcText }]
+                : [],
+              materials: [],
+              mantras: dcText
+                ? [{ title: dc.title, script: dc.sacredText || dc.lyrics || dcText, transliteration: '', meaning: dc.meaning || '' }]
+                : [],
+              benefits: dc.benefits ? [dc.benefits] : [],
+              audioTrack: dc.audioUrl ? { url: dc.audioUrl, title: dc.title } : null,
+            },
+          };
+        }
+
         return {
           success: false,
           message: `Subcategory "${slugOrId}" not found in database.`,
@@ -1038,6 +1211,7 @@ export class CategoriesController {
   }
 
   // 1d. Store Subcategory Image Endpoint
+  @AdminOnly()
   @Post('subcategories/:id/image')
   async storeSubcategoryImage(
     @Param('id') id: string,
@@ -1071,6 +1245,7 @@ export class CategoriesController {
   }
 
   // 1e. Batch Store Images Endpoint
+  @AdminOnly()
   @Put('subcategories/images')
   async storeBatchImages(@Body() body: { images: Record<string, string> }) {
     if (!body?.images || typeof body.images !== 'object') {
@@ -1102,6 +1277,7 @@ export class CategoriesController {
   }
 
   // 1f. View Seed Data Endpoint
+  @Public()
   @Get('seed-data')
   async getSeedData(@Query('parent') parent?: string) {
     const where: any = { parentId: { not: null } };
@@ -1145,6 +1321,7 @@ export class CategoriesController {
   }
 
   // Direct convenience endpoints for target pages:
+  @Public()
   @Get('pooja-vidhanam')
   async getPoojaVidhanam(
     @Query('lang') lang = 'en',
@@ -1153,6 +1330,8 @@ export class CategoriesController {
   ) {
     return this.getSubcategories('pooja', undefined, lang, search, deity);
   }
+
+  @Public()
 
   @Get('slokas')
   async getSlokas(
@@ -1163,6 +1342,8 @@ export class CategoriesController {
     return this.getSubcategories('slokas', undefined, lang, search, deity);
   }
 
+  @Public()
+
   @Get('bhajans')
   async getBhajans(
     @Query('lang') lang = 'en',
@@ -1171,6 +1352,8 @@ export class CategoriesController {
   ) {
     return this.getSubcategories('songs', undefined, lang, search, deity);
   }
+
+  @Public()
 
   @Get('deities')
   async getDeitiesList(@Query('lang') lang = 'en') {
@@ -1189,6 +1372,63 @@ export class CategoriesController {
     }
     return { success: true, data: [] };
   }
+
+  
+  // ── CONTENT TYPES DIRECTORY ──
+  @Public()
+  @Get('content-types')
+  async getContentTypes(
+    @Query('category') category?: string,
+    @Query('lang') lang = 'en'
+  ) {
+    const targetLang = (lang || 'en').toLowerCase().trim();
+    try {
+      let where: any = { isActive: true };
+      if (category) {
+        const cat = await this.prisma.contentCategory.findFirst({
+          where: {
+            OR: [
+              { slug: category },
+              { slug: category.toLowerCase().trim() },
+              { id: parseInt(category, 10) || 0 }
+            ]
+          },
+          select: { id: true }
+        });
+        if (cat) {
+          where.categoryId = cat.id;
+        }
+      }
+
+      if ((this.prisma as any).devotionalContentType) {
+        const items = await (this.prisma as any).devotionalContentType.findMany({
+          where,
+          orderBy: { displayOrder: 'asc' },
+          include: { category: true }
+        });
+        return {
+          success: true,
+          data: items.map((t: any) => ({
+            id: t.id,
+            slug: t.slug,
+            name: targetLang === 'te' ? (t.nameTe || t.name) :
+                  targetLang === 'kn' ? (t.nameKn || t.name) :
+                  targetLang === 'ta' ? (t.nameTa || t.name) :
+                  targetLang === 'hi' ? (t.nameHi || t.name) : t.name,
+            categoryId: t.categoryId,
+            categorySlug: t.category?.slug,
+            displayOrder: t.displayOrder
+          })),
+          count: items.length
+        };
+      }
+    } catch (err: any) {
+      console.warn('[Categories] getContentTypes error:', err?.message || err);
+    }
+    return { success: true, data: [], count: 0 };
+  }
+
+  @Public()
 
   @Get(':id')
   async getCategoryDetail(@Param('id') id: string, @Query('lang') lang = 'en') {

@@ -1,6 +1,8 @@
 import { Controller, Get, Param, Query } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { Public } from '../../common/security/decorators';
 
+@Public()
 @Controller('home')
 export class HomeController {
   constructor(private readonly prisma: PrismaService) {}

@@ -1,139 +1,146 @@
-import { Controller, Get, Post, Put, Patch, Delete, Param, Body, Query, Headers, UnauthorizedException } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Put,
+  Patch,
+  Delete,
+  Param,
+  Body,
+  Query,
+  UnauthorizedException,
+  ForbiddenException,
+  UseGuards,
+} from '@nestjs/common';
 import { DharmaKarthaService } from './dharma-kartha.service';
+import { DharmaKarthaM2Service } from './dharma-kartha-m2.service';
+import {
+  AddTempleStaffDto,
+  CreateAnnouncementDto,
+  CreateFaqDto,
+  UpdateAnnouncementDto,
+  UpdateFacilitiesAndVisitorInfoDto,
+  UpdateFaqDto,
+  UpdateTempleStaffRoleDto,
+} from './dto/dharma-kartha.dto';
+import { decodeAndValidateBase64Image } from '../../common/security/upload-validator';
+import {
+  Public,
+  Roles,
+  AdminOnly,
+  TempleAccess,
+  CurrentUser,
+  CurrentAdmin,
+  AuthenticatedUser,
+  AuthenticatedAdmin,
+} from '../../common/security/decorators';
+import { TempleOwnershipGuard } from '../../common/security/guards';
 
 @Controller('dharma-kartha')
 export class DharmaKarthaController {
-  constructor(private readonly dkService: DharmaKarthaService) {}
-
-  // Helper to extract or resolve user id for general endpoints
-  private resolveUserId(headers: Record<string, string>, query: any): number {
-    const rawId = headers['x-user-id'] || headers['X-User-Id'] || query.userId;
-    return rawId ? parseInt(rawId, 10) : 1; // Defaults to authenticated devotee #1 in dev
-  }
-
-  // Helper strictly requiring login (without login no need to allow)
-  private requireAuthenticatedUser(headers: Record<string, string>, query: any): number {
-    const authHeader = headers['authorization'] || headers['Authorization'];
-    const rawId = headers['x-user-id'] || headers['X-User-Id'] || query?.userId;
-
-    let resolvedId: number | null = null;
-    if (rawId) {
-      const parsed = parseInt(String(rawId), 10);
-      if (!isNaN(parsed) && parsed > 0) {
-        resolvedId = parsed;
-      }
-    } else if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.substring(7).trim();
-      if (/^\d+$/.test(token)) {
-        resolvedId = parseInt(token, 10);
-      }
-    }
-
-    if (!resolvedId) {
-      throw new UnauthorizedException({
-        statusCode: 401,
-        message: 'Authentication required. Please log in to view or manage notifications.',
-        error: 'Unauthorized',
-      });
-    }
-
-    return resolvedId;
-  }
+  constructor(
+    private readonly dkService: DharmaKarthaService,
+    private readonly dkM2Service: DharmaKarthaM2Service,
+  ) {}
 
   // 1. GET /api/v1/dharma-kartha/dashboard
+  @Roles('DHARMA_KARTHA')
   @Get('dashboard')
-  async getDashboard(@Headers() headers: Record<string, string>, @Query() query: any) {
-    const userId = this.resolveUserId(headers, query);
-    return this.dkService.getDashboardStats(userId);
+  async getDashboard(@CurrentUser() principal: AuthenticatedUser) {
+    return this.dkService.getDashboardStats(principal.id);
   }
 
   // 2. GET /api/v1/dharma-kartha/profile
+  @Roles('DHARMA_KARTHA')
   @Get('profile')
-  async getProfile(@Headers() headers: Record<string, string>, @Query() query: any) {
-    const userId = this.resolveUserId(headers, query);
-    return this.dkService.getOwnerProfile(userId);
+  async getProfile(@CurrentUser() principal: AuthenticatedUser) {
+    return this.dkService.getOwnerProfile(principal.id);
   }
 
   // 3. GET /api/v1/dharma-kartha/temples
+  @Roles('DHARMA_KARTHA')
   @Get('temples')
-  async getMyTemples(@Headers() headers: Record<string, string>, @Query() query: any) {
-    const userId = this.resolveUserId(headers, query);
+  async getMyTemples(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Query() query: any,
+  ) {
     if (query.page || query.limit || query.search || query.status) {
-      return this.dkService.getAuthorizedTemplesPaginated(userId, query);
+      return this.dkService.getAuthorizedTemplesPaginated(principal.id, query);
     }
-    return this.dkService.getAuthorizedTemples(userId);
+    return this.dkService.getAuthorizedTemples(principal.id);
   }
 
   // 3b. GET /api/v1/dharma-kartha/public/temples (Approved & Published Temples for Public Website)
+  @Public()
   @Get('public/temples')
   async getPublicPublishedTemples() {
     return this.dkService.getPublicPublishedTemples();
   }
 
   // 3c. GET /api/v1/dharma-kartha/public/temples/:slugOrName/details
+  @Public()
   @Get('public/temples/:slugOrName/details')
   async getPublicTempleDetails(@Param('slugOrName') slugOrName: string) {
     return this.dkService.getPublicTempleDetails(slugOrName);
   }
 
   // 3d. POST /api/v1/dharma-kartha/temples/claim (Submit Ownership Claim)
+  @Roles('DHARMA_KARTHA')
   @Post('temples/claim')
   async claimOwnership(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Body() body: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    return this.dkService.claimTempleOwnership(userId, body);
+    return this.dkService.claimTempleOwnership(principal.id, body);
   }
 
   // =========================================================
-  // PHASE 5: TEMPLE TIMINGS CONTROLLER ENDPOINTS
+  // TEMPLE TIMINGS CONTROLLER ENDPOINTS
   // =========================================================
 
-  // GET /api/v1/dharma-kartha/temples/:id/timings
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess()
   @Get('temples/:id/timings')
   async getTempleTimings(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    const result = await this.dkService.getTempleTimings(userId, parseInt(id, 10));
+    const result = await this.dkService.getTempleTimings(principal.id, parseInt(id, 10));
     if (!result.success && result.statusCode === 403) {
       throw new UnauthorizedException(result.message);
     }
     return result;
   }
 
-  // POST /api/v1/dharma-kartha/temples/:id/timings
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess()
   @Post('temples/:id/timings')
   async addTempleTiming(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
     @Body() body: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    const result = await this.dkService.addTempleTiming(userId, parseInt(id, 10), body);
+    const result = await this.dkService.addTempleTiming(principal.id, parseInt(id, 10), body);
     if (!result.success && result.statusCode === 403) {
       throw new UnauthorizedException(result.message);
     }
     return result;
   }
 
-  // PATCH /api/v1/dharma-kartha/temples/:id/timings/:timingId
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess()
   @Patch('temples/:id/timings/:timingId')
   async updateTempleTiming(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
     @Param('timingId') timingId: string,
     @Body() body: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
     const result = await this.dkService.updateTempleTiming(
-      userId,
+      principal.id,
       parseInt(id, 10),
       parseInt(timingId, 10),
       body,
@@ -144,17 +151,17 @@ export class DharmaKarthaController {
     return result;
   }
 
-  // DELETE /api/v1/dharma-kartha/temples/:id/timings/:timingId
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess()
   @Delete('temples/:id/timings/:timingId')
   async deleteTempleTiming(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
     @Param('timingId') timingId: string,
   ) {
-    const userId = this.resolveUserId(headers, query);
     const result = await this.dkService.deleteTempleTiming(
-      userId,
+      principal.id,
       parseInt(id, 10),
       parseInt(timingId, 10),
     );
@@ -165,341 +172,551 @@ export class DharmaKarthaController {
   }
 
   // =========================================================
-  // PHASE 6: FESTIVALS & EVENTS CONTROLLER ENDPOINTS
+  // FESTIVALS & EVENTS CONTROLLER ENDPOINTS
   // =========================================================
 
-  // GET /api/v1/dharma-kartha/festivals
+  @Roles('DHARMA_KARTHA')
   @Get('festivals')
   async getFestivals(
-    @Headers() headers: Record<string, string>,
+    @CurrentUser() principal: AuthenticatedUser,
     @Query() query: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
     const templeId = query.templeId ? parseInt(query.templeId, 10) : undefined;
-    return this.dkService.getOwnerFestivals(userId, templeId);
+    return this.dkService.getOwnerFestivals(principal.id, templeId);
   }
 
-  // GET /api/v1/dharma-kartha/festivals/:id (View Festival by ID)
+  @Roles('DHARMA_KARTHA')
   @Get('festivals/:id')
   async getFestivalById(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    return this.dkService.getOwnerFestivalById(userId, parseInt(id, 10));
+    return this.dkService.getOwnerFestivalById(principal.id, parseInt(id, 10));
   }
 
-  // POST /api/v1/dharma-kartha/festivals
+  @Roles('DHARMA_KARTHA')
   @Post('festivals')
   async addFestival(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Body() body: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    const result = await this.dkService.addTempleFestival(userId, body);
+    const result = await this.dkService.addTempleFestival(principal.id, body);
     if (!result.success && result.statusCode === 403) {
       throw new UnauthorizedException(result.message);
     }
     return result;
   }
 
-  // PATCH /api/v1/dharma-kartha/festivals/:id
+  @Roles('DHARMA_KARTHA')
   @Patch('festivals/:id')
   async updateFestival(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
     @Body() body: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    const result = await this.dkService.updateTempleFestival(userId, parseInt(id, 10), body);
+    const result = await this.dkService.updateTempleFestival(principal.id, parseInt(id, 10), body);
     if (!result.success && result.statusCode === 403) {
       throw new UnauthorizedException(result.message);
     }
     return result;
   }
 
-  // DELETE /api/v1/dharma-kartha/festivals/:id
+  @Roles('DHARMA_KARTHA')
   @Delete('festivals/:id')
   async deleteFestival(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    return this.dkService.deleteTempleFestival(userId, parseInt(id, 10));
+    return this.dkService.deleteTempleFestival(principal.id, parseInt(id, 10));
   }
 
-  // GET /api/v1/dharma-kartha/events
+  @Roles('DHARMA_KARTHA')
   @Get('events')
   async getEvents(
-    @Headers() headers: Record<string, string>,
+    @CurrentUser() principal: AuthenticatedUser,
     @Query() query: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
     const templeId = query.templeId ? parseInt(query.templeId, 10) : undefined;
-    return this.dkService.getOwnerEvents(userId, templeId);
+    return this.dkService.getOwnerEvents(principal.id, templeId);
   }
 
-  // GET /api/v1/dharma-kartha/events/:id (View Event by ID)
+  @Roles('DHARMA_KARTHA')
   @Get('events/:id')
   async getEventById(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    return this.dkService.getOwnerEventById(userId, parseInt(id, 10));
+    return this.dkService.getOwnerEventById(principal.id, parseInt(id, 10));
   }
 
-  // POST /api/v1/dharma-kartha/events
+  @Roles('DHARMA_KARTHA')
   @Post('events')
   async addEvent(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Body() body: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    const result = await this.dkService.addTempleEvent(userId, body);
+    const result = await this.dkService.addTempleEvent(principal.id, body);
     if (!result.success && result.statusCode === 403) {
       throw new UnauthorizedException(result.message);
     }
     return result;
   }
 
-  // PATCH /api/v1/dharma-kartha/events/:id
+  @Roles('DHARMA_KARTHA')
   @Patch('events/:id')
   async updateEvent(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
     @Body() body: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    const result = await this.dkService.updateTempleEvent(userId, parseInt(id, 10), body);
+    const result = await this.dkService.updateTempleEvent(principal.id, parseInt(id, 10), body);
     if (!result.success && result.statusCode === 403) {
       throw new UnauthorizedException(result.message);
     }
     return result;
   }
 
-  // DELETE /api/v1/dharma-kartha/events/:id
+  @Roles('DHARMA_KARTHA')
   @Delete('events/:id')
   async deleteEvent(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    return this.dkService.deleteTempleEvent(userId, parseInt(id, 10));
+    return this.dkService.deleteTempleEvent(principal.id, parseInt(id, 10));
   }
 
-  // GET /api/v1/dharma-kartha/public/temples/:slugOrName/festivals
+  @Public()
   @Get('public/temples/:slugOrName/festivals')
   async getPublicTempleFestivals(@Param('slugOrName') slugOrName: string) {
     return this.dkService.getPublicTempleFestivals(slugOrName);
   }
 
-  // GET /api/v1/festivals/calendar (Domain A: General Hindu Festival Calendar)
+  @Public()
   @Get('general/calendar')
   async getHinduCalendar(@Query() query: any) {
     return this.dkService.getHinduFestivalCalendar(query);
   }
 
   // =========================================================
-  // PHASE 7: GALLERY MEDIA & NOTIFICATIONS ENDPOINTS
+  // GALLERY MEDIA ENDPOINTS
   // =========================================================
 
-  // GET /api/v1/dharma-kartha/media
+  @Roles('DHARMA_KARTHA')
   @Get('media')
   async getMedia(
-    @Headers() headers: Record<string, string>,
+    @CurrentUser() principal: AuthenticatedUser,
     @Query() query: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
     const templeId = query.templeId ? parseInt(query.templeId, 10) : undefined;
-    return this.dkService.getOwnerMedia(userId, templeId, query.status);
+    return this.dkService.getOwnerMedia(principal.id, templeId, query.status);
   }
 
-  // GET /api/v1/dharma-kartha/media/:id (View Media by ID)
+  @Roles('DHARMA_KARTHA')
   @Get('media/:id')
   async getMediaById(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    return this.dkService.getOwnerMediaById(userId, parseInt(id, 10));
+    return this.dkService.getOwnerMediaById(principal.id, parseInt(id, 10));
   }
 
-  // POST /api/v1/dharma-kartha/media
+  @Roles('DHARMA_KARTHA')
   @Post('media')
   async uploadMedia(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Body() body: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    const result = await this.dkService.uploadTempleMedia(userId, body);
+    const result = await this.dkService.uploadTempleMedia(principal.id, body);
     if (!result.success && result.statusCode === 403) {
       throw new UnauthorizedException(result.message);
     }
     return result;
   }
 
-  // PATCH /api/v1/dharma-kartha/media/:id
+  @Roles('DHARMA_KARTHA')
   @Patch('media/:id')
   async updateMedia(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
     @Body() body: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    const result = await this.dkService.updateTempleMedia(userId, parseInt(id, 10), body);
+    const result = await this.dkService.updateTempleMedia(principal.id, parseInt(id, 10), body);
     if (!result.success && result.statusCode === 403) {
       throw new UnauthorizedException(result.message);
     }
     return result;
   }
 
-  // DELETE /api/v1/dharma-kartha/media/:id
+  @Roles('DHARMA_KARTHA')
   @Delete('media/:id')
   async deleteMedia(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    const result = await this.dkService.deleteTempleMedia(userId, parseInt(id, 10));
+    const result = await this.dkService.deleteTempleMedia(principal.id, parseInt(id, 10));
     if (!result.success && result.statusCode === 403) {
       throw new UnauthorizedException(result.message);
     }
     return result;
   }
 
-  // GET /api/v1/dharma-kartha/public/temples/:slugOrName/gallery
+  @Public()
   @Get('public/temples/:slugOrName/gallery')
   async getPublicGallery(@Param('slugOrName') slugOrName: string) {
     return this.dkService.getPublicTempleGallery(slugOrName);
   }
 
-  // POST /api/v1/dharma-kartha/admin/review-claim - Super Admin Claim Review
+  // =========================================================
+  // SUPER ADMIN REVIEW ENDPOINTS
+  // =========================================================
+
+  @AdminOnly()
   @Post('admin/review-claim')
   async reviewClaim(
-    @Headers('authorization') authHeader: string,
+    @CurrentAdmin() admin: AuthenticatedAdmin,
     @Body() body: { claimRequestId: number; approve: boolean; notes?: string },
   ) {
-    // Admin auth verification
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null;
-    const adminEmail = token ? 'admin@saranamayyappa.org' : 'superadmin@saranamayyappa.in';
-    return this.dkService.reviewClaimAsAdmin(adminEmail, body.claimRequestId, body.approve, body.notes);
+    return this.dkService.reviewClaimAsAdmin(admin.email, body.claimRequestId, body.approve, body.notes);
   }
 
-  // GET /api/v1/dharma-kartha/admin/temples - Super Admin Temple Review List
+  @AdminOnly()
   @Get('admin/temples')
   async getAdminTemples(@Query() query: any) {
     return this.dkService.getAllTemplesForAdmin(query);
   }
 
-  // PUT /api/v1/dharma-kartha/admin/temples/:id/review - Approve or Reject Temple
+  @AdminOnly()
   @Put('admin/temples/:id/review')
   async reviewTemplePut(
-    @Headers('authorization') authHeader: string,
+    @CurrentAdmin() admin: AuthenticatedAdmin,
     @Param('id') id: string,
     @Body() body: any,
   ) {
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null;
-    const adminEmail = token ? 'admin@saranamayyappa.org' : 'superadmin@saranamayyappa.in';
-    return this.dkService.reviewTempleAsAdmin(parseInt(id, 10), body, adminEmail);
+    return this.dkService.reviewTempleAsAdmin(parseInt(id, 10), body, admin.email);
   }
 
-  // POST /api/v1/dharma-kartha/admin/temples/:id/review - Approve or Reject Temple (POST alias)
+  @AdminOnly()
   @Post('admin/temples/:id/review')
   async reviewTemplePost(
-    @Headers('authorization') authHeader: string,
+    @CurrentAdmin() admin: AuthenticatedAdmin,
     @Param('id') id: string,
     @Body() body: any,
   ) {
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null;
-    const adminEmail = token ? 'admin@saranamayyappa.org' : 'superadmin@saranamayyappa.in';
-    return this.dkService.reviewTempleAsAdmin(parseInt(id, 10), body, adminEmail);
+    return this.dkService.reviewTempleAsAdmin(parseInt(id, 10), body, admin.email);
   }
 
-  // POST /api/v1/dharma-kartha/upload-image - Upload temple hero/sanctum image
+  @Roles('DHARMA_KARTHA')
   @Post('upload-image')
-  async uploadImage(@Body() body: any) {
+  async uploadImage(@CurrentUser() principal: AuthenticatedUser, @Body() body: any) {
+    if (principal.dharmaKarthaStatus === 'REJECTED' || principal.dharmaKarthaStatus === 'SUSPENDED') {
+      throw new ForbiddenException('Dharma Kartha account is not permitted to upload temple media.');
+    }
+    if (body?.imageBase64) {
+      decodeAndValidateBase64Image(body.imageBase64, 10 * 1024 * 1024);
+    }
     return this.dkService.uploadImage(body);
   }
 
-  // 4. GET /api/v1/dharma-kartha/temples/:id (Fetch Details of Authorized Temple)
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess()
   @Get('temples/:id')
   async getTempleDetails(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    const result = await this.dkService.getTempleDetails(userId, parseInt(id, 10));
+    const result = await this.dkService.getTempleDetails(principal.id, parseInt(id, 10));
     if (!result.success && result.statusCode === 403) {
       throw new UnauthorizedException(result.message);
     }
     return result;
   }
 
-  // 5. PATCH /api/v1/dharma-kartha/temples/:id (Update Authorized Temple)
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess()
   @Patch('temples/:id')
   async updateTemple(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
     @Body() body: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    const result = await this.dkService.updateTemple(userId, parseInt(id, 10), body);
+    const result = await this.dkService.updateTemple(principal.id, parseInt(id, 10), body);
     if (!result.success && result.statusCode === 403) {
       throw new UnauthorizedException(result.message);
     }
     return result;
   }
 
-  // 6. POST /api/v1/dharma-kartha/temples (Register New Temple)
+  @Roles('DHARMA_KARTHA')
   @Post('temples')
   async createTemple(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Body() body: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    return this.dkService.createTemple(userId, body);
+    return this.dkService.createTemple(principal.id, body);
   }
 
-  // 7. POST /api/v1/dharma-kartha/temples/:id/deletion-request
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess()
   @Post('temples/:id/deletion-request')
   async requestDeletion(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
     @Body() body: any,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    return this.dkService.requestTempleDeletion(userId, parseInt(id, 10), body?.reason || 'Owner request');
+    return this.dkService.requestTempleDeletion(principal.id, parseInt(id, 10), body?.reason || 'Owner request');
   }
 
-  // 8. DELETE /api/v1/dharma-kartha/temples/:id (Direct Delete Mandir)
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess()
   @Delete('temples/:id')
   async deleteTemple(
-    @Headers() headers: Record<string, string>,
-    @Query() query: any,
+    @CurrentUser() principal: AuthenticatedUser,
     @Param('id') id: string,
   ) {
-    const userId = this.resolveUserId(headers, query);
-    const result = await this.dkService.deleteTemple(userId, parseInt(id, 10));
+    const result = await this.dkService.deleteTemple(principal.id, parseInt(id, 10));
     if (!result.success && result.statusCode === 403) {
       throw new UnauthorizedException(result.message);
     }
     return result;
+  }
+
+  // =========================================================
+  // M2: ANNOUNCEMENTS, FAQs, FACILITIES & STAFF PERMISSIONS
+  // =========================================================
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess()
+  @Get('temples/:id/announcements')
+  async getTempleAnnouncements(@Param('id') id: string) {
+    return this.dkM2Service.getAnnouncements(parseInt(id, 10));
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR', 'EDITOR')
+  @Post('temples/:id/announcements')
+  async createTempleAnnouncement(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: CreateAnnouncementDto,
+  ) {
+    return this.dkM2Service.createAnnouncement(principal.id, parseInt(id, 10), dto);
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR', 'EDITOR')
+  @Patch('temples/:id/announcements/:announcementId')
+  async updateTempleAnnouncement(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Param('id') id: string,
+    @Param('announcementId') announcementId: string,
+    @Body() dto: UpdateAnnouncementDto,
+  ) {
+    return this.dkM2Service.updateAnnouncement(
+      principal.id,
+      parseInt(id, 10),
+      parseInt(announcementId, 10),
+      dto,
+    );
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR', 'EDITOR')
+  @Delete('temples/:id/announcements/:announcementId')
+  async deleteTempleAnnouncement(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Param('id') id: string,
+    @Param('announcementId') announcementId: string,
+  ) {
+    return this.dkM2Service.deleteAnnouncement(
+      principal.id,
+      parseInt(id, 10),
+      parseInt(announcementId, 10),
+    );
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess()
+  @Get('temples/:id/faqs')
+  async getTempleFaqs(@Param('id') id: string) {
+    return this.dkM2Service.getFaqs(parseInt(id, 10));
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR', 'EDITOR')
+  @Post('temples/:id/faqs')
+  async createTempleFaq(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: CreateFaqDto,
+  ) {
+    return this.dkM2Service.createFaq(principal.id, parseInt(id, 10), dto);
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR', 'EDITOR')
+  @Patch('temples/:id/faqs/:faqId')
+  async updateTempleFaq(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Param('id') id: string,
+    @Param('faqId') faqId: string,
+    @Body() dto: UpdateFaqDto,
+  ) {
+    return this.dkM2Service.updateFaq(
+      principal.id,
+      parseInt(id, 10),
+      parseInt(faqId, 10),
+      dto,
+    );
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR', 'EDITOR')
+  @Delete('temples/:id/faqs/:faqId')
+  async deleteTempleFaq(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Param('id') id: string,
+    @Param('faqId') faqId: string,
+  ) {
+    return this.dkM2Service.deleteFaq(principal.id, parseInt(id, 10), parseInt(faqId, 10));
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess()
+  @Get('temples/:id/facilities-visitor-info')
+  async getFacilitiesAndVisitorInfo(@Param('id') id: string) {
+    return this.dkM2Service.getFacilitiesAndVisitorInfo(parseInt(id, 10));
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR', 'EDITOR')
+  @Patch('temples/:id/facilities-visitor-info')
+  async updateFacilitiesAndVisitorInfo(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: UpdateFacilitiesAndVisitorInfoDto,
+  ) {
+    return this.dkM2Service.updateFacilitiesAndVisitorInfo(
+      principal.id,
+      parseInt(id, 10),
+      dto,
+    );
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR')
+  @Get('temples/:id/staff')
+  async listTempleStaff(@Param('id') id: string) {
+    return this.dkM2Service.listTempleStaff(parseInt(id, 10));
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR')
+  @Post('temples/:id/staff')
+  async addTempleStaff(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: AddTempleStaffDto,
+  ) {
+    return this.dkM2Service.addTempleStaff(principal.id, parseInt(id, 10), dto);
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR')
+  @Patch('temples/:id/staff/:membershipId')
+  async updateTempleStaffRole(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Param('id') id: string,
+    @Param('membershipId') membershipId: string,
+    @Body() dto: UpdateTempleStaffRoleDto,
+  ) {
+    return this.dkM2Service.updateTempleStaffRole(
+      principal.id,
+      parseInt(id, 10),
+      parseInt(membershipId, 10),
+      dto,
+    );
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR')
+  @Delete('temples/:id/staff/:membershipId')
+  async revokeTempleStaff(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Param('id') id: string,
+    @Param('membershipId') membershipId: string,
+  ) {
+    return this.dkM2Service.revokeTempleStaff(
+      principal.id,
+      parseInt(id, 10),
+      parseInt(membershipId, 10),
+    );
+  }
+
+  @Public()
+  @Get('public/temples/:slugOrId/announcements')
+  async getPublicTempleAnnouncements(@Param('slugOrId') slugOrId: string) {
+    return this.dkM2Service.getPublicAnnouncements(slugOrId);
+  }
+
+  @Public()
+  @Get('public/temples/:slugOrId/faqs')
+  async getPublicTempleFaqs(@Param('slugOrId') slugOrId: string) {
+    return this.dkM2Service.getPublicFaqs(slugOrId);
+  }
+
+  @Public()
+  @Get('public/temples/:slugOrId/full-profile')
+  async getPublicFullTempleProfile(@Param('slugOrId') slugOrId: string) {
+    return this.dkM2Service.getPublicFullTempleProfile(slugOrId);
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR')
+  @Get('temples/:id/documents')
+  async listVerificationDocuments(@Param('id') id: string) {
+    return this.dkM2Service.listVerificationDocuments(parseInt(id, 10));
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR')
+  @Post('temples/:id/documents')
+  async uploadVerificationDocument(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() body: { docType?: string; fileName?: string; base64Data: string },
+  ) {
+    return this.dkM2Service.uploadVerificationDocument(principal.id, parseInt(id, 10), body);
+  }
+
+  @Roles('DHARMA_KARTHA')
+  @UseGuards(TempleOwnershipGuard)
+  @TempleAccess('OWNER', 'ADMINISTRATOR')
+  @Post('temples/:id/resubmit')
+  async resubmitTemple(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() body: { notes?: string },
+  ) {
+    return this.dkM2Service.resubmitTempleForVerification(principal.id, parseInt(id, 10), body?.notes);
   }
 }

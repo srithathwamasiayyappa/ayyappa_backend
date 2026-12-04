@@ -1,7 +1,9 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { PanchangamCalculator, CITIES } from './panchangam.calculator';
+import { Public } from '../../common/security/decorators';
 
+@Public()
 @Controller('panchangam')
 export class PanchangamController {
   constructor(private readonly prisma: PrismaService) {}
@@ -19,7 +21,7 @@ export class PanchangamController {
   }
 
   @Get('day')
-  getDayPanchangam(
+  async getDayPanchangam(
     @Query('date') dateString?: string,
     @Query('city') city = 'Hyderabad',
     @Query('lang') lang = 'te',
@@ -28,10 +30,74 @@ export class PanchangamController {
   ) {
     const validLang = ['te', 'kn', 'en', 'ta', 'hi'].includes(lang) ? lang : 'te';
     const targetDate = dateString ? new Date(dateString) : new Date();
+    const isoDate = targetDate.toISOString().split('T')[0];
     const customCoords = (lat && lng && !isNaN(Number(lat)) && !isNaN(Number(lng)))
       ? { lat: Number(lat), lng: Number(lng) }
       : undefined;
-    return PanchangamCalculator.calculateDay(targetDate, city, validLang, customCoords);
+
+    const calculated = PanchangamCalculator.calculateDay(targetDate, city, validLang, customCoords);
+
+    let samvatsaram = calculated.samvatsaram;
+    let paksham = calculated.paksham;
+    let tithi = calculated.tithi;
+    let nakshatram = calculated.nakshatram;
+    let vaaram = calculated.vaaram;
+    let ayanaRitu = '';
+    let dbDetails: any = null;
+    let isDbVerified = false;
+    let todaySpecial = calculated.todaySpecial;
+
+    try {
+      const entry = await this.prisma.panchangamEntry.findFirst({
+        where: {
+          calendarDate: {
+            gte: new Date(`${isoDate}T00:00:00.000Z`),
+            lte: new Date(`${isoDate}T23:59:59.999Z`),
+          },
+        },
+        include: {
+          translations: {
+            include: { language: true },
+          },
+        },
+      });
+
+      if (entry && entry.translations.length > 0) {
+        const match = entry.translations.find((t) => t.language.code === validLang) || entry.translations[0];
+        if (match) {
+          isDbVerified = true;
+          if (match.samvatsaram) samvatsaram = match.samvatsaram;
+          if (match.paksham) paksham = match.paksham;
+          if (match.tithi) tithi = match.tithi;
+          if (match.nakshatram) nakshatram = match.nakshatram;
+          if (match.vaaram) vaaram = match.vaaram;
+          if (match.ayanaRitu) ayanaRitu = match.ayanaRitu;
+          if (match.detailsJson) {
+            try {
+              dbDetails = JSON.parse(match.detailsJson);
+              if (dbDetails.todaySpecial) todaySpecial = dbDetails.todaySpecial;
+            } catch (e) {
+              dbDetails = null;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      // Graceful fallback to pure astronomical calculation
+    }
+
+    return {
+      ...calculated,
+      samvatsaram,
+      paksham,
+      tithi,
+      nakshatram,
+      vaaram,
+      samvatsaraSummary: `${samvatsaram} • ${calculated.maasa} • ${paksham}`,
+      todaySpecial,
+      isDbVerified,
+      details: dbDetails,
+    };
   }
 
   @Get('month')

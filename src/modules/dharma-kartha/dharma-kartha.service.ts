@@ -1000,6 +1000,9 @@ export class DharmaKarthaService {
     const description = (body.description || body.applicableDays || '').trim() || null;
     const sortOrder = Number(body.sortOrder) || 0;
     const isActive = body.isActive !== false;
+    const isSpecialHours = Boolean(body.isSpecialHours);
+    const specialDate = body.specialDate ? new Date(body.specialDate) : null;
+    const dayOfWeek = body.dayOfWeek ? String(body.dayOfWeek).trim().slice(0, 30) : null;
 
     try {
       const timing = await (this.prisma as any).templeTiming.create({
@@ -1008,6 +1011,9 @@ export class DharmaKarthaService {
           title,
           timeWindow,
           description,
+          isSpecialHours,
+          specialDate,
+          dayOfWeek,
           sortOrder,
           isActive,
         },
@@ -2462,10 +2468,10 @@ export class DharmaKarthaService {
     }
   }
 
-  // Admin Portal: Retrieve all registered Dharma Karthas along with their full Temple details,
-  // including events, festivals, contact, timings & aarthi, gallery, speciality, and about.
-  async getAdminDharmaKarthasWithDetails(search?: string) {
-    const knownUsers = [
+  private readonly fallbackUserStatuses = new Map<number, boolean>();
+
+  private getKnownFallbackUsers() {
+    return [
       {
         id: 1,
         fullName: 'Vinod Goexperts (Dharma Kartha)',
@@ -2475,7 +2481,7 @@ export class DharmaKarthaService {
         state: 'Telangana',
         profileImageUrl: '/images/ayyappa-icon.jpg',
         createdAt: '2026-01-10T10:00:00.000Z',
-        isSuspended: false,
+        isSuspended: this.fallbackUserStatuses.get(1) ?? false,
         membershipRole: 'OWNER',
         membershipStatus: 'APPROVED',
       },
@@ -2488,7 +2494,7 @@ export class DharmaKarthaService {
         state: 'Telangana',
         profileImageUrl: '/images/ayyappa-icon.jpg',
         createdAt: '2026-02-15T09:30:00.000Z',
-        isSuspended: false,
+        isSuspended: this.fallbackUserStatuses.get(2) ?? false,
         membershipRole: 'OWNER',
         membershipStatus: 'APPROVED',
       },
@@ -2501,11 +2507,31 @@ export class DharmaKarthaService {
         state: 'Andhra Pradesh',
         profileImageUrl: '/images/ayyappa-icon.jpg',
         createdAt: '2026-03-01T11:15:00.000Z',
-        isSuspended: false,
+        isSuspended: this.fallbackUserStatuses.get(3) ?? false,
         membershipRole: 'OWNER',
         membershipStatus: 'APPROVED',
       },
     ];
+  }
+
+  setFallbackDharmaKarthaStatus(userId: number, isSuspended?: boolean) {
+    const known = this.getKnownFallbackUsers().find((u) => u.id === userId);
+    if (!known) return null;
+    const next = isSuspended !== undefined ? Boolean(isSuspended) : !known.isSuspended;
+    this.fallbackUserStatuses.set(userId, next);
+    return {
+      id: known.id,
+      fullName: known.fullName,
+      phoneNumber: known.phoneNumber,
+      email: known.email,
+      isSuspended: next,
+    };
+  }
+
+  // Admin Portal: Retrieve all registered Dharma Karthas along with their full Temple details,
+  // including events, festivals, contact, timings & aarthi, gallery, speciality, and about.
+  async getAdminDharmaKarthasWithDetails(search?: string) {
+    const knownUsers = this.getKnownFallbackUsers();
 
     const records = knownUsers.map((u) => {
       const userMemberships = this.devMemberships.filter((m) => m.userId === u.id);
@@ -2556,6 +2582,7 @@ export class DharmaKarthaService {
 
       return {
         ...u,
+        status: u.isSuspended ? 'INACTIVE' : 'ACTIVE',
         temples,
       };
     });

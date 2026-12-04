@@ -305,6 +305,22 @@ export class MasterService {
         'SELECT * FROM `deities` WHERE `is_active` = 1 ORDER BY `order_index` ASC, `id` ASC'
       );
       if (Array.isArray(dbRows) && dbRows.length > 0) {
+        const deityServicesMap: Record<number, string[]> = {};
+        try {
+          const svcRows: any[] = await this.prisma.$queryRawUnsafe(
+            'SELECT `deity_id`, `service_id` FROM `deity_devotional_services` ORDER BY `id` ASC'
+          );
+          if (Array.isArray(svcRows)) {
+            for (const r of svcRows) {
+              const dId = Number(r.deity_id);
+              const sId = String(r.service_id || '').trim().toLowerCase();
+              if (!dId || !sId) continue;
+              if (!deityServicesMap[dId]) deityServicesMap[dId] = [];
+              if (!deityServicesMap[dId].includes(sId)) deityServicesMap[dId].push(sId);
+            }
+          }
+        } catch (_) {}
+
         return dbRows.map((d: any) => {
           let localizedName = d.name; // English by default
           if (targetLang === 'te' && d.telugu_name) localizedName = d.telugu_name;
@@ -325,6 +341,9 @@ export class MasterService {
             hindiName: d.hindi_name || '',
             description: d.description || '',
             category: d.category || 'popular',
+            deityType: d.deity_type || '',
+            devotionalServices: deityServicesMap[Number(d.id)] || [],
+            linkedCategoryIds: deityServicesMap[Number(d.id)] || [],
             image: d.image_url || '',
             imageUrl: d.image_url || '',
             isFeatured: Boolean(d.is_featured),

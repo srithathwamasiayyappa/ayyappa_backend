@@ -244,6 +244,18 @@ export class NotificationsService {
     const unreadOnly = query.unreadOnly === 'true' || query.unreadOnly === true || query.filter === 'Unread' || query.filter === 'UNREAD';
     const search = (query.search || '').trim().toLowerCase();
 
+    // Check user's Receive Latest Updates preference
+    let devotionalUpdatesEnabled = true;
+    try {
+      const u = await this.prisma.appUser.findUnique({
+        where: { id: userId },
+        select: { devotionalUpdatesEnabled: true },
+      });
+      if (u && u.devotionalUpdatesEnabled === false) {
+        devotionalUpdatesEnabled = false;
+      }
+    } catch {}
+
     if (role === 'DHARMA_KARTHA') {
       try {
         const where: any = { userId };
@@ -343,6 +355,7 @@ export class NotificationsService {
       return {
         success: true,
         role: 'CUSTOMER',
+        devotionalUpdatesEnabled,
         unreadCount,
         total,
         page,
@@ -554,6 +567,91 @@ export class NotificationsService {
       };
       this.fallbackCustomerNotifs.unshift(newItem);
       return { success: true, notification: newItem };
+    }
+  }
+
+  /**
+   * Ensure `latest_updates` table exists in MySQL/MariaDB
+   */
+  async ensureLatestUpdatesTable() {
+    try {
+      await this.prisma.$queryRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS \`latest_updates\` (
+          \`id\` INT NOT NULL AUTO_INCREMENT,
+          \`title\` VARCHAR(200) NOT NULL,
+          \`message\` TEXT NOT NULL,
+          \`category\` VARCHAR(50) NOT NULL DEFAULT 'general',
+          \`target_audience\` VARCHAR(40) NOT NULL DEFAULT 'ALL',
+          \`delivery_channel\` VARCHAR(40) NOT NULL DEFAULT 'BOTH',
+          \`is_flash\` TINYINT(1) NOT NULL DEFAULT 1,
+          \`deep_link_screen\` VARCHAR(100) NULL,
+          \`deep_link_title\` VARCHAR(150) NULL,
+          \`deep_link_url\` VARCHAR(300) NULL,
+          \`sent_count\` INT NOT NULL DEFAULT 0,
+          \`skipped_opt_out_count\` INT NOT NULL DEFAULT 0,
+          \`sent_by_name\` VARCHAR(120) NULL,
+          \`is_active\` TINYINT(1) NOT NULL DEFAULT 1,
+          \`expires_at\` DATETIME NULL,
+          \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (\`id\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+    } catch (err: any) {
+      this.logger.warn(`ensureLatestUpdatesTable notice: ${err?.message || err}`);
+    }
+  }
+
+  /**
+   * GET Active Flash Update for User (Strictly respects devotionalUpdatesEnabled toggle)
+   */
+  async getActiveFlashForUser(userId: number, role: 'CUSTOMER' | 'DHARMA_KARTHA') {
+    await this.ensureLatestUpdatesTable();
+    try {
+      const user = await this.prisma.appUser.findUnique({
+        where: { id: userId },
+        select: { id: true, devotionalUpdatesEnabled: true },
+      });
+
+      if (!user || user.devotionalUpdatesEnabled === false) {
+        return { success: true, enabled: false, flash: null };
+      }
+
+      const audienceFilter = role === 'DHARMA_KARTHA' ? 'DHARMA_KARTHAS' : 'CUSTOMERS';
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        `SELECT id, title, message, category, target_audience, delivery_channel, is_flash,
+                deep_link_screen, deep_link_title, deep_link_url, is_active, expires_at, created_at
+         FROM \`latest_updates\`
+         WHERE is_active = 1
+           AND is_flash = 1
+           AND (expires_at IS NULL OR expires_at > NOW())
+           AND (target_audience = 'ALL' OR target_audience = ?)
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1`,
+        audienceFilter,
+      );
+
+      const row = rows && rows[0] ? rows[0] : null;
+      return {
+        success: true,
+        enabled: true,
+        flash: row
+          ? {
+              id: Number(row.id),
+              title: row.title,
+              message: row.message,
+              category: row.category || 'general',
+              targetAudience: row.target_audience,
+              deliveryChannel: row.delivery_channel,
+              deepLinkScreen: row.deep_link_screen || null,
+              deepLinkTitle: row.deep_link_title || null,
+              deepLinkUrl: row.deep_link_url || null,
+              createdAt: row.created_at,
+            }
+          : null,
+      };
+    } catch (err: any) {
+      this.logger.warn(`getActiveFlashForUser error: ${err?.message || err}`);
+      return { success: true, enabled: true, flash: null };
     }
   }
 }

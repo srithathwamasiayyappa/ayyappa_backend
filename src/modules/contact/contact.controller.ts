@@ -1,6 +1,8 @@
 import { Controller, Post, Body, Get, Query, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { Public } from '../../common/security/decorators';
 
+@Public()
 @Controller('contact')
 export class ContactController {
   constructor(private readonly prisma: PrismaService) {}

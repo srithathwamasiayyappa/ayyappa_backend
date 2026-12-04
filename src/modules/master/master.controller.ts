@@ -1,6 +1,8 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import { MasterService } from './master.service';
+import { Public } from '../../common/security/decorators';
 
+@Public()
 @Controller('master')
 export class MasterController {
   constructor(private readonly masterService: MasterService) {}
@@ -67,6 +69,7 @@ export class MasterController {
     @Query('lang') lang?: string,
     @Query('featured') featured?: string,
     @Query('category') category?: string,
+    @Query('service') service?: string,
     @Query('search') search?: string,
   ) {
     const targetLang = (lang || 'en').toLowerCase().trim();
@@ -77,6 +80,38 @@ export class MasterController {
     }
     if (category && category !== 'all') {
       deities = deities.filter((d: any) => d.category === category);
+    }
+    if (service && service !== 'all') {
+      const canonicalMap: Record<string, string> = {
+        pooja: 'pooja',
+        'pooja-vidhanam': 'pooja',
+        stotras: 'stotras',
+        'divine-stotras': 'stotras',
+        slokas: 'slokas',
+        'daily-slokas': 'slokas',
+        songs: 'bhajans',
+        bhajans: 'bhajans',
+        'bhajans-songs': 'bhajans',
+        darshan: 'darshan',
+        live: 'darshan',
+        'live-streams': 'darshan',
+        'temple-darshan': 'darshan',
+        festivals: 'festivals',
+        temples: 'temples',
+        'sacred-temples': 'temples',
+        sevas: 'annadanam',
+        annadanam: 'annadanam',
+        'associated-sevas': 'annadanam',
+      };
+      const rawSvc = service.toLowerCase().trim();
+      const targetCanonical = canonicalMap[rawSvc] || rawSvc;
+      deities = deities.filter((d: any) => {
+        const assigned: string[] = Array.isArray(d.devotionalServices) ? d.devotionalServices : [];
+        return assigned.some((s) => {
+          const norm = String(s || '').toLowerCase().trim();
+          return (canonicalMap[norm] || norm) === targetCanonical;
+        });
+      });
     }
     if (search && search.trim()) {
       const q = search.trim().toLowerCase();

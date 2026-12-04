@@ -1,14 +1,15 @@
-import { 
-  Controller, 
-  Get, 
-  Post, 
-  Put, 
-  Delete, 
-  Body, 
-  Param, 
-  Query, 
+import {
+  Controller,
+  Get,
+  Post,
+  Put,
+  Patch,
+  Delete,
+  Body,
+  Param,
+  Query,
   Req,
-  NotFoundException, 
+  NotFoundException,
   BadRequestException,
   UnauthorizedException,
   HttpException,
@@ -18,6 +19,16 @@ import { PrismaService } from '../../database/prisma.service';
 import { TranslationService } from './translation.service';
 import { TemplesService } from '../temples/temples.service';
 import { DharmaKarthaService } from '../dharma-kartha/dharma-kartha.service';
+import { TokenService } from '../../common/security/token.service';
+import { KeyedOtpManager } from '../auth/keyed-otp.manager';
+import { EmailOtpService } from '../../common/email/email-otp.service';
+import {
+  AdminOnly,
+  Public,
+  CurrentAdmin,
+  AuthenticatedAdmin,
+} from '../../common/security/decorators';
+import { Throttle } from '@nestjs/throttler';
 import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -86,6 +97,7 @@ function resolveCategoryCardArtwork(slug: string = '', title: string = '', paren
 }
 export const activeAdminSessions = new Map<string, ActiveSession>();
 
+@AdminOnly()
 @Controller('admin')
 export class AdminController {
   constructor(
@@ -93,7 +105,8 @@ export class AdminController {
     private readonly translationService: TranslationService,
     private readonly templesService: TemplesService,
     private readonly dkService: DharmaKarthaService,
-  ) {}
+    private readonly tokenService: TokenService,
+  ) { }
 
   // Dharma Kartha Temple Management Endpoints
   @Get('dharma-kartha/temples')
@@ -121,7 +134,9 @@ export class AdminController {
     return this.dkService.reviewTempleAsAdmin(parseInt(id, 10), body, adminEmail);
   }
 
-  // 1. Admin Authentication & Session Security (Bcrypt Salt 12 + Sliding-Window Rate Limiter)
+  // 1. Admin Authentication & Session Security (Bcrypt + Sliding-Window Rate Limiter + JWT + AdminSession)
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('auth/login')
   async login(@Body() body: { email?: string; password?: string }, @Req() req: Request) {
     if (!body.email || !body.password) {
@@ -143,36 +158,15 @@ export class AdminController {
           );
         }
       } else {
-        // Window expired, reset counter
         loginAttempts.delete(rateLimitKey);
       }
     }
 
-    let admin: any = null;
-    try {
-      admin = await this.prisma.adminUser.findUnique({
-        where: { email: body.email.toLowerCase().trim() }
-      });
-    } catch (dbErr: any) {
-      console.warn('[AdminAuth] MariaDB unavailable, checking fallback dev superadmin:', dbErr?.message || dbErr);
-    }
-
-    // Dev Fallback for local development if database is not active
-    if (!admin && body.email.toLowerCase().trim() === 'admin@ayyappa.org') {
-      const crypto = require('crypto');
-      const sha = crypto.createHash('sha256').update('SwamiyeSaranamAyyappa@2026').digest('hex');
-      admin = {
-        id: 'admin_master_001',
-        email: 'admin@ayyappa.org',
-        fullName: 'Swamiye Saranam Ayyappa Master Admin',
-        role: 'SUPER_ADMIN',
-        isActive: true,
-        passwordHash: sha
-      };
-    }
+    const admin = await this.prisma.adminUser.findUnique({
+      where: { email: body.email.toLowerCase().trim() },
+    });
 
     if (!admin || !admin.isActive) {
-      // Record failed attempt
       const current = loginAttempts.get(rateLimitKey) || { count: 0, firstAttempt: now };
       current.count += 1;
       loginAttempts.set(rateLimitKey, current);
@@ -184,19 +178,14 @@ export class AdminController {
     if (admin.passwordHash.startsWith('$2')) {
       isValid = await bcrypt.compare(body.password, admin.passwordHash);
     } else {
-      const crypto = require('crypto');
       const sha = crypto.createHash('sha256').update(body.password).digest('hex');
       if (admin.passwordHash === sha) {
         isValid = true;
-        try {
-          const newSaltHash = await bcrypt.hash(body.password, 12);
-          await this.prisma.adminUser.update({
-            where: { id: admin.id },
-            data: { passwordHash: newSaltHash }
-          });
-        } catch {
-          // ignore if DB in fallback mode
-        }
+        const newSaltHash = await bcrypt.hash(body.password, 12);
+        await this.prisma.adminUser.update({
+          where: { id: admin.id },
+          data: { passwordHash: newSaltHash },
+        });
       }
     }
 
@@ -208,133 +197,108 @@ export class AdminController {
       throw new UnauthorizedException('Invalid administrative credentials');
     }
 
-    // Login successful: reset rate limiter for this key
     loginAttempts.delete(rateLimitKey);
 
-    try {
-      await this.prisma.adminUser.update({
-        where: { id: admin.id },
-        data: { lastLoginAt: new Date() }
-      });
+    await this.prisma.adminUser.update({
+      where: { id: admin.id },
+      data: { lastLoginAt: new Date() },
+    });
 
+    try {
       await this.prisma.adminAuditLog.create({
         data: {
           adminId: admin.id,
           action: 'ADMIN_LOGIN_SUCCESS',
           targetType: 'AdminSession',
-          detailsJson: JSON.stringify({ email: admin.email, role: admin.role, ip: clientIp })
-        }
+          detailsJson: JSON.stringify({ email: admin.email, role: admin.role, ip: clientIp }),
+        },
       });
-    } catch (auditErr: any) {
-      console.warn('[AdminAuth] DB audit log skipped in dev mode:', auditErr?.message || auditErr);
-    }
+    } catch { }
 
-    // Issue cryptographically secure 256-bit server-tracked session token (24-hour expiration)
-    const sessionToken = `sec_admin_${crypto.randomBytes(32).toString('hex')}`;
-    const SESSION_TTL = 24 * 60 * 60 * 1000;
-    activeAdminSessions.set(sessionToken, {
-      adminId: admin.id,
-      email: admin.email,
-      role: admin.role,
-      createdAt: now,
-      expiresAt: now + SESSION_TTL
-    });
+    const session = await this.tokenService.issueAdminSession(admin.id, admin.role);
 
     return {
       success: true,
-      token: sessionToken,
+      token: session.accessToken,
+      accessToken: session.accessToken,
+      refreshToken: session.refreshToken,
+      expiresIn: session.expiresIn,
       admin: {
         id: admin.id,
         email: admin.email,
         fullName: admin.fullName,
-        role: admin.role
-      }
+        role: admin.role,
+      },
+    };
+  }
+
+  @Public()
+  @Post('auth/refresh')
+  async refreshAdminSession(@Body() body: { refreshToken?: string }) {
+    if (!body?.refreshToken) {
+      throw new BadRequestException('Refresh token is required.');
+    }
+    const session = await this.tokenService.rotateAdminRefreshToken(body.refreshToken);
+    return {
+      success: true,
+      token: session.accessToken,
+      ...session,
     };
   }
 
   // 1b. Backend-Enforced Session Revocation (Logout)
   @Post('auth/logout')
-  async logout(@Body() body: { token?: string }, @Req() req: Request) {
-    const authHeader = req.headers['authorization'];
-    const token = body?.token || (authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null);
-    
-    if (token && activeAdminSessions.has(token)) {
-      const session = activeAdminSessions.get(token);
-      activeAdminSessions.delete(token);
-
-      if (session) {
-        await this.prisma.adminAuditLog.create({
-          data: {
-            adminId: session.adminId,
-            action: 'ADMIN_SESSION_REVOKED_LOGOUT',
-            targetType: 'AdminSession',
-            detailsJson: JSON.stringify({ email: session.email, revokedAt: new Date().toISOString() })
-          }
-        });
-      }
-      return { success: true, message: 'Server session revoked and invalidated successfully' };
+  async logout(@CurrentAdmin() admin: AuthenticatedAdmin) {
+    if (admin?.sid) {
+      await this.tokenService.revokeAdminSession(admin.sid);
     }
-
-    return { success: true, message: 'Session not found or already invalidated' };
+    try {
+      await this.prisma.adminAuditLog.create({
+        data: {
+          adminId: admin.id,
+          action: 'ADMIN_SESSION_REVOKED_LOGOUT',
+          targetType: 'AdminSession',
+          detailsJson: JSON.stringify({ email: admin.email, revokedAt: new Date().toISOString() }),
+        },
+      });
+    } catch { }
+    return { success: true, message: 'Server session revoked and invalidated successfully' };
   }
 
   // 1c. Server-Side Session Verification
   @Post('auth/verify-session')
-  async verifySession(@Body() body: { token?: string }, @Req() req: Request) {
-    const authHeader = req.headers['authorization'];
-    const token = body?.token || (authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null);
-
-    if (!token || !activeAdminSessions.has(token)) {
-      throw new UnauthorizedException('Session is invalid or has been revoked on server');
-    }
-
-    const session = activeAdminSessions.get(token)!;
-    if (Date.now() > session.expiresAt) {
-      activeAdminSessions.delete(token);
-      throw new UnauthorizedException('Session has expired. Please log in again.');
-    }
-
+  async verifySession(@CurrentAdmin() admin: AuthenticatedAdmin) {
     return {
       valid: true,
       admin: {
-        id: session.adminId,
-        email: session.email,
-        role: session.role
-      }
+        id: admin.id,
+        email: admin.email,
+        role: admin.role,
+      },
     };
   }
 
   // 2. Dynamic Admin Profile
   @Get('profile')
-  async getProfile(@Query('email') email: string = 'admin@ayyappa.org') {
+  async getProfile(@CurrentAdmin() admin: AuthenticatedAdmin) {
     try {
-      const cleanEmail = (email || 'admin@ayyappa.org').toLowerCase().trim();
-      const admin = await this.prisma.adminUser.findUnique({
-        where: { email: cleanEmail }
+      const dbAdmin = await this.prisma.adminUser.findUnique({
+        where: { id: admin.id },
       });
-      if (admin) {
+      if (dbAdmin) {
         return {
-          id: admin.id,
-          email: admin.email,
-          fullName: admin.fullName,
-          role: admin.role,
-          isActive: admin.isActive,
-          lastLoginAt: admin.lastLoginAt,
-          createdAt: admin.createdAt
+          id: dbAdmin.id,
+          email: dbAdmin.email,
+          fullName: dbAdmin.fullName,
+          role: dbAdmin.role,
         };
       }
-    } catch (err: any) {
-      console.warn('[AdminProfile] Database offline or error:', err?.message || err);
-    }
-
+    } catch { }
     return {
-      id: 1,
-      email: email || 'admin@ayyappa.org',
-      fullName: 'Swamiye Saranam Ayyappa Administrator',
-      role: 'SUPER_ADMIN',
-      isActive: true,
-      lastLoginAt: new Date(),
-      createdAt: new Date(),
+      id: admin.id,
+      email: admin.email,
+      fullName: 'Administrator',
+      role: admin.role,
     };
   }
 
@@ -352,36 +316,92 @@ export class AdminController {
     return { success: true, admin: updated };
   }
 
+  @Post('profile/send-password-otp')
+  async sendAdminPasswordOtp(
+    @CurrentAdmin() principal: AuthenticatedAdmin,
+    @Body() body: { id?: number },
+  ) {
+    const adminId = principal?.id || Number(body?.id);
+    if (!adminId) throw new BadRequestException('Admin profile ID is required.');
+    const admin = await this.prisma.adminUser.findUnique({ where: { id: adminId } });
+    if (!admin || !admin.email) throw new NotFoundException('Admin email not found.');
+
+    const challengeKey = `admin_pw:${admin.id}`;
+    const cooldown = KeyedOtpManager.getRemainingCooldown(challengeKey);
+    if (cooldown > 0) {
+      throw new BadRequestException(`Please wait ${cooldown} seconds before requesting a new OTP.`);
+    }
+
+    const crypto = require('crypto');
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    KeyedOtpManager.saveChallenge(challengeKey, otp);
+    await EmailOtpService.sendPasswordRecoveryOtpEmail(admin.email, otp, admin.fullName);
+
+    return {
+      success: true,
+      message: `Verification OTP sent to ${admin.email}.`,
+      email: admin.email,
+    };
+  }
+
+  @Post('profile/verify-password-otp')
+  async verifyAdminPasswordOtp(
+    @CurrentAdmin() principal: AuthenticatedAdmin,
+    @Body() body: { id?: number; otp?: string },
+  ) {
+    const adminId = principal?.id || Number(body?.id);
+    if (!adminId) throw new BadRequestException('Admin profile ID is required.');
+    const otp = String(body?.otp || '').trim();
+    if (otp.length !== 6) {
+      throw new BadRequestException('Please enter the 6-digit email OTP.');
+    }
+
+    const challengeKey = `admin_pw:${adminId}`;
+    const check = KeyedOtpManager.verify(challengeKey, otp);
+    if (!check.valid) {
+      throw new BadRequestException(check.reason || 'Invalid or expired OTP.');
+    }
+
+    const crypto = require('crypto');
+    const verificationToken = crypto.randomBytes(24).toString('hex');
+    KeyedOtpManager.saveChallenge(`admin_pw_verified:${adminId}`, verificationToken);
+
+    return {
+      success: true,
+      verified: true,
+      verificationToken,
+      message: 'Email OTP verified. You may now update your password.',
+    };
+  }
+
   @Put('profile/change-password')
-  async changePassword(@Body() body: { id?: number; currentPassword?: string; newPassword?: string }) {
-    if (!body.id || !body.currentPassword || !body.newPassword) {
-      throw new BadRequestException('ID, current password, and new password are required');
+  async changePassword(
+    @CurrentAdmin() principal: AuthenticatedAdmin,
+    @Body() body: { id?: number; newPassword?: string; verificationToken?: string },
+  ) {
+    const adminId = principal?.id || Number(body?.id);
+    if (!adminId || !body.newPassword || !body.verificationToken) {
+      throw new BadRequestException('Email OTP verification and new password are required');
     }
     if (body.newPassword.length < 8) {
       throw new BadRequestException('New password must be at least 8 characters long');
     }
 
-    const admin = await this.prisma.adminUser.findUnique({ where: { id: body.id } });
+    const admin = await this.prisma.adminUser.findUnique({ where: { id: adminId } });
     if (!admin) throw new NotFoundException('Admin profile not found');
 
-    let isMatch = false;
-    if (admin.passwordHash.startsWith('$2')) {
-      isMatch = await bcrypt.compare(body.currentPassword, admin.passwordHash);
-    } else {
-      const crypto = require('crypto');
-      const sha = crypto.createHash('sha256').update(body.currentPassword).digest('hex');
-      isMatch = (admin.passwordHash === sha);
+    const tokenCheck = KeyedOtpManager.verify(`admin_pw_verified:${admin.id}`, String(body.verificationToken).trim());
+    if (!tokenCheck.valid) {
+      throw new BadRequestException(tokenCheck.reason || 'Email OTP verification expired. Please verify OTP again.');
     }
-
-    if (!isMatch) throw new BadRequestException('Current password does not match');
 
     const newHash = await bcrypt.hash(body.newPassword, 12);
     await this.prisma.adminUser.update({
       where: { id: admin.id },
-      data: { passwordHash: newHash }
+      data: { passwordHash: newHash },
     });
 
-    return { success: true, message: 'Password rotated successfully' };
+    return { success: true, message: 'Password updated successfully' };
   }
 
   // 3. Languages CRUD
@@ -465,7 +485,7 @@ export class AdminController {
         where: { key: settingKey },
         update: { value: body.nativeName.trim(), description: `Native name for ${code}` },
         create: { key: settingKey, value: body.nativeName.trim(), description: `Native name for ${code}` },
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     return { success: true, data: created };
@@ -493,7 +513,7 @@ export class AdminController {
         where: { key: settingKey },
         update: { value: body.nativeName.trim(), description: `Native name for ${targetCode}` },
         create: { key: settingKey, value: body.nativeName.trim(), description: `Native name for ${targetCode}` },
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     return { success: true, data: { ...updated, nativeName: body.nativeName || existing.name } };
@@ -524,7 +544,7 @@ export class AdminController {
       let services: any[] = [];
       const sSetting = await this.prisma.appSetting.findUnique({ where: { key: 'category_services' } });
       if (sSetting?.value) {
-        try { services = JSON.parse(sSetting.value); } catch (_) {}
+        try { services = JSON.parse(sSetting.value); } catch (_) { }
       }
       if (!Array.isArray(services) || services.length === 0) return;
 
@@ -549,9 +569,9 @@ export class AdminController {
           const transData = languages.length > 0
             ? languages.map(l => ({ languageId: l.id, title, description: desc }))
             : [
-                { languageId: 1, title, description: desc },
-                { languageId: 2, title, description: desc }
-              ];
+              { languageId: 1, title, description: desc },
+              { languageId: 2, title, description: desc }
+            ];
 
           await this.prisma.contentCategory.create({
             data: {
@@ -669,7 +689,7 @@ export class AdminController {
           });
         }
       }
-    } catch (_) {}
+    } catch (_) { }
 
     const formatted = items.map(cat => {
       const preferred = cat.translations?.find((t: any) => t?.language?.code === lang) || cat.translations?.[0];
@@ -690,7 +710,6 @@ export class AdminController {
         description: preferred?.description || catSub,
         imageUrl: catArtwork,
         artwork: catArtwork,
-        icon: sInfo.icon || 'Sparkles',
         subcategoriesCount: subCount,
         devotionalCount: devCount,
         createdAt: cat.createdAt,
@@ -743,7 +762,7 @@ export class AdminController {
         const setting = await this.prisma.appSetting.findUnique({ where: { key: 'subcategory_images' } });
         let map: Record<string, string> = {};
         if (setting && setting.value) {
-          try { map = JSON.parse(setting.value); } catch {}
+          try { map = JSON.parse(setting.value); } catch { }
         }
         map[String(created.id)] = finalImg;
         map[created.slug] = finalImg;
@@ -752,7 +771,43 @@ export class AdminController {
           update: { value: JSON.stringify(map) },
           create: { key: 'subcategory_images', value: JSON.stringify(map), description: 'Custom Subcategory Images Map' }
         });
-      } catch (_) {}
+      } catch (_) { }
+    }
+
+    const rawDeity = (body as any).deityId || (body as any).deity;
+    if (rawDeity) {
+      try {
+        const deitySetting = await this.prisma.appSetting.findUnique({ where: { key: 'subcategory_deities' } });
+        let map: Record<string, string> = {};
+        if (deitySetting && deitySetting.value) {
+          try { map = JSON.parse(deitySetting.value); } catch { }
+        }
+        map[String(created.id)] = String(rawDeity).trim();
+        map[created.slug] = String(rawDeity).trim();
+        await this.prisma.appSetting.upsert({
+          where: { key: 'subcategory_deities' },
+          update: { value: JSON.stringify(map) },
+          create: { key: 'subcategory_deities', value: JSON.stringify(map), description: 'Subcategory Deity Association Map' }
+        });
+      } catch (_) { }
+    }
+
+    if ((body as any).status) {
+      try {
+        const statusSetting = await this.prisma.appSetting.findUnique({ where: { key: 'subcategory_statuses' } });
+        let map: Record<string, string> = {};
+        if (statusSetting && statusSetting.value) {
+          try { map = JSON.parse(statusSetting.value); } catch { }
+        }
+        const cleanStatus = ['active', 'coming_soon', 'inactive'].includes((body as any).status) ? (body as any).status : 'active';
+        map[String(created.id)] = cleanStatus;
+        map[created.slug] = cleanStatus;
+        await this.prisma.appSetting.upsert({
+          where: { key: 'subcategory_statuses' },
+          update: { value: JSON.stringify(map) },
+          create: { key: 'subcategory_statuses', value: JSON.stringify(map), description: 'Subcategory Statuses Map' }
+        });
+      } catch (_) { }
     }
 
     return { success: true, data: { id: String(created.id), ...body } };
@@ -786,7 +841,7 @@ export class AdminController {
         const setting = await this.prisma.appSetting.findUnique({ where: { key: 'subcategory_images' } });
         let map: Record<string, string> = {};
         if (setting && setting.value) {
-          try { map = JSON.parse(setting.value); } catch {}
+          try { map = JSON.parse(setting.value); } catch { }
         }
         map[String(numId)] = finalImg;
         map[existing.slug] = finalImg;
@@ -798,6 +853,48 @@ export class AdminController {
         });
       } catch (err) {
         console.warn('Could not save subcategory image:', err);
+      }
+    }
+
+    const rawDeity = (body as any).deityId || (body as any).deity;
+    if (rawDeity) {
+      try {
+        const deitySetting = await this.prisma.appSetting.findUnique({ where: { key: 'subcategory_deities' } });
+        let map: Record<string, string> = {};
+        if (deitySetting && deitySetting.value) {
+          try { map = JSON.parse(deitySetting.value); } catch { }
+        }
+        map[String(numId)] = String(rawDeity).trim();
+        map[existing.slug] = String(rawDeity).trim();
+        if (body.slug && body.slug !== existing.slug) map[body.slug] = String(rawDeity).trim();
+        await this.prisma.appSetting.upsert({
+          where: { key: 'subcategory_deities' },
+          update: { value: JSON.stringify(map) },
+          create: { key: 'subcategory_deities', value: JSON.stringify(map), description: 'Subcategory Deity Association Map' }
+        });
+      } catch (err) {
+        console.warn('Could not save subcategory deity association:', err);
+      }
+    }
+
+    if (body.status !== undefined && body.status !== null) {
+      try {
+        const statusSetting = await this.prisma.appSetting.findUnique({ where: { key: 'subcategory_statuses' } });
+        let map: Record<string, string> = {};
+        if (statusSetting && statusSetting.value) {
+          try { map = JSON.parse(statusSetting.value); } catch { }
+        }
+        const cleanStatus = ['active', 'coming_soon', 'inactive'].includes(body.status) ? body.status : 'active';
+        map[String(numId)] = cleanStatus;
+        map[existing.slug] = cleanStatus;
+        if (body.slug && body.slug !== existing.slug) map[body.slug] = cleanStatus;
+        await this.prisma.appSetting.upsert({
+          where: { key: 'subcategory_statuses' },
+          update: { value: JSON.stringify(map) },
+          create: { key: 'subcategory_statuses', value: JSON.stringify(map), description: 'Subcategory Statuses Map' }
+        });
+      } catch (err) {
+        console.warn('Could not save subcategory status:', err);
       }
     }
 
@@ -845,7 +942,7 @@ export class AdminController {
     const setting = await this.prisma.appSetting.findUnique({ where: { key: 'subcategory_images' } });
     let map: Record<string, string> = {};
     if (setting && setting.value) {
-      try { map = JSON.parse(setting.value); } catch {}
+      try { map = JSON.parse(setting.value); } catch { }
     }
     map[id] = finalUrl;
     await this.prisma.appSetting.upsert({
@@ -895,7 +992,31 @@ export class AdminController {
   // 4b. Category Tree & Parents Lookup
   @Get('categories/parents')
   async getParentCategoriesLookup(@Query('lang') lang: string = 'te') {
-    await this.syncCategoryServicesToContentCategories();
+    const targetLang = (lang || 'te').toLowerCase().trim();
+
+    // Canonical 9 sacred sanctum services mapping
+    const CANONICAL_MAP: { [key: string]: { canonicalKey: string; order: number; titles: { [l: string]: string } } } = {
+      'pooja': { canonicalKey: 'pooja', order: 1, titles: { te: 'పూజా విధానము', en: 'Pooja Vidhanam', kn: 'ಪೂಜಾ ವಿಧಾನ', ta: 'பூஜா விதானம்', hi: 'पूजा विधान' } },
+      'pooja-vidhanam': { canonicalKey: 'pooja', order: 1, titles: { te: 'పూజా విధానము', en: 'Pooja Vidhanam', kn: 'ಪೂಜಾ ವಿಧಾನ', ta: 'பூஜா விதானம்', hi: 'पूजा विधान' } },
+      'stotras': { canonicalKey: 'stotras', order: 2, titles: { te: 'దివ్య స్తోత్రాలు', en: 'Divine Stotras', kn: 'ದಿವ್ಯ ಸ್ತೋತ್ರಗಳು', ta: 'திவ்ய ஸ்தோத்திரங்கள்', hi: 'दिव्य स्तोत्र' } },
+      'divine-stotras': { canonicalKey: 'stotras', order: 2, titles: { te: 'దివ్య స్తోత్రాలు', en: 'Divine Stotras', kn: 'ದಿವ್ಯ ಸ್ತೋತ್ರಗಳು', ta: 'திவ்ய ஸ்தோத்திரங்கள்', hi: 'दिव्य स्तोत्र' } },
+      'slokas': { canonicalKey: 'slokas', order: 3, titles: { te: 'నిత్య శ్లోకాలు', en: 'Daily Slokas', kn: 'ನಿತ್ಯ ಶ್ಲೋಕಗಳು', ta: 'நித்ய ஸ்லோகங்கள்', hi: 'नित्य श्लोक' } },
+      'daily-slokas': { canonicalKey: 'slokas', order: 3, titles: { te: 'నిత్య శ్లోకాలు', en: 'Daily Slokas', kn: 'ನಿತ್ಯ ಶ್ಲೋಕಗಳು', ta: 'நித்ய ஸ்லோகங்கள்', hi: 'नित्य श्लोक' } },
+      'songs': { canonicalKey: 'songs', order: 4, titles: { te: 'భజనలు & కీర్తనలు', en: 'Bhajans & Songs', kn: 'ಭಜನೆಗಳು & ಕೀರ್ತನೆಗಳು', ta: 'பஜனைகள் & பாடல்கள்', hi: 'भजन एवं कीर्तन' } },
+      'bhajans': { canonicalKey: 'songs', order: 4, titles: { te: 'భజనలు & కీర్తనలు', en: 'Bhajans & Songs', kn: 'ಭಜನೆಗಳು & ಕೀರ್ತನೆಗಳು', ta: 'பஜனைகள் & பாடல்கள்', hi: 'भजन एवं कीर्तन' } },
+      'live-streams': { canonicalKey: 'live-streams', order: 5, titles: { te: 'ప్రత్యక్ష దర్శనం', en: 'Live Darshan', kn: 'ಲೈವ್ ದರ್ಶನ', ta: 'நேரலை தரிசனம்', hi: 'लाइव दर्शन' } },
+      'live-darshan': { canonicalKey: 'live-streams', order: 5, titles: { te: 'ప్రత్యక్ష దర్శనం', en: 'Live Darshan', kn: 'ಲೈವ್ ದರ್ಶನ', ta: 'நேரலை தரிசனம்', hi: 'लाइव दर्शन' } },
+      'darshan': { canonicalKey: 'live-streams', order: 5, titles: { te: 'ప్రత్యక్ష దర్శనం', en: 'Live Darshan', kn: 'ಲೈವ್ ದರ್ಶನ', ta: 'நேரலை தரிசனம்', hi: 'लाइव दर्शन' } },
+      'panchangam': { canonicalKey: 'panchangam', order: 6, titles: { te: 'పంచాంగం', en: 'Panchangam', kn: 'ಪಂಚಾಂಗ', ta: 'பஞ்சாங்கம்', hi: 'पंचांग' } },
+      'festivals': { canonicalKey: 'festivals', order: 7, titles: { te: 'ఆలయ ఉత్సవాలు', en: 'Temple Festivals', kn: 'ದೇವಾಲಯ ಉತ್ಸವಗಳು', ta: 'திருவிழாக்கள்', hi: 'मंदिर उत्सव' } },
+      'temple-festivals': { canonicalKey: 'festivals', order: 7, titles: { te: 'ఆలయ ఉత్సవాలు', en: 'Temple Festivals', kn: 'ದೇವಾಲಯ ಉತ್ಸವಗಳು', ta: 'திருவிழாக்கள்', hi: 'मंदिर उत्सव' } },
+      'temples': { canonicalKey: 'temples', order: 8, titles: { te: 'పుణ్యక్షేత్రాలు', en: 'Sacred Temples', kn: 'ಪುಣ್ಯಕ್ಷೇತ್ರಗಳು', ta: 'புண்ணிய தலங்கள்', hi: 'पुण्य क्षेत्र व मंदिर' } },
+      'sacred-temples': { canonicalKey: 'temples', order: 8, titles: { te: 'పుణ్యక్షేత్రాలు', en: 'Sacred Temples', kn: 'ಪುಣ್ಯಕ್ಷೇತ್ರಗಳು', ta: 'புண்ணிய தலங்கள்', hi: 'पुण्य क्षेत्र व मंदिर' } },
+      'donations': { canonicalKey: 'donations', order: 9, titles: { te: 'అన్నదాన సేవ', en: 'Annadanam Seva', kn: 'ಅನ್ನದಾನ ಸೇವೆ', ta: 'அன்னதான சேவை', hi: 'अन्नदान सेवा' } },
+      'annadanam-seva': { canonicalKey: 'donations', order: 9, titles: { te: 'అన్నదాన సేవ', en: 'Annadanam Seva', kn: 'ಅನ್ನದಾನ ಸೇವೆ', ta: 'அன்னதான சேவை', hi: 'अन्नदान सेवा' } },
+      'annadanam': { canonicalKey: 'donations', order: 9, titles: { te: 'అన్నదాన సేవ', en: 'Annadanam Seva', kn: 'ಅನ್ನದಾನ ಸೇವೆ', ta: 'அன்னதான சேவை', hi: 'अन्नदान सेवा' } }
+    };
+
     let categories: any[] = [];
     try {
       categories = await this.prisma.contentCategory.findMany({
@@ -909,30 +1030,67 @@ export class AdminController {
       console.warn('[Admin] Parent categories lookup error:', e);
     }
 
-    if (!categories || categories.length === 0) {
-      // Fallback standard 9 sanctum parent categories
-      return [
-        { id: 1, slug: 'pooja', title: 'Pooja Vidhanam', parentId: null },
-        { id: 2, slug: 'stotras', title: 'Divine Stotras', parentId: null },
-        { id: 3, slug: 'slokas', title: 'Daily Slokas', parentId: null },
-        { id: 4, slug: 'songs', title: 'Bhajans & Songs', parentId: null },
-        { id: 5, slug: 'live-streams', title: 'Live Darshan', parentId: null },
-        { id: 6, slug: 'panchangam', title: 'Panchangam', parentId: null },
-        { id: 7, slug: 'festivals', title: 'Temple Festivals', parentId: null },
-        { id: 8, slug: 'temples', title: 'Sacred Temples', parentId: null },
-        { id: 9, slug: 'donations', title: 'Annadanam Seva', parentId: null },
-      ];
+    const seenCanonicals = new Set<string>();
+    const result: any[] = [];
+
+    if (categories && categories.length > 0) {
+      for (const c of categories) {
+        const slug = (c.slug || '').toLowerCase().trim();
+        // Ignore calendar / dates non-category rows
+        if (slug.includes('dates') || slug.includes('nakshatra') || slug.includes('opening')) continue;
+
+        const canonical = CANONICAL_MAP[slug];
+        if (!canonical) continue;
+        if (seenCanonicals.has(canonical.canonicalKey)) continue;
+        seenCanonicals.add(canonical.canonicalKey);
+
+        const match = c.translations?.find((t: any) => t.language?.code === targetLang) || c.translations?.[0];
+        const displayTitle = match?.title || canonical.titles[targetLang] || canonical.titles['en'] || c.slug;
+
+        // Dynamic subcategory count across direct children and nested category items
+        let count = 0;
+        try {
+          const childCats = await this.prisma.contentCategory.findMany({
+            where: { parentId: c.id, isArchived: false },
+            select: { id: true }
+          });
+          const allFamilyIds = [c.id, ...childCats.map(ch => ch.id)];
+          count = await this.prisma.contentCategory.count({
+            where: { parentId: { in: allFamilyIds }, isArchived: false }
+          });
+        } catch (_) { }
+
+        result.push({
+          id: c.id,
+          slug: c.slug,
+          title: displayTitle,
+          parentId: c.parentId,
+          order: canonical.order,
+          subcategoriesCount: count
+        });
+      }
     }
 
-    return categories.map(c => {
-      const match = c.translations?.find((t: any) => t.language?.code === lang) || c.translations?.[0];
-      return {
-        id: c.id,
-        slug: c.slug,
-        title: match ? match.title : c.slug,
-        parentId: c.parentId
-      };
-    });
+    // Ensure all 9 canonical sanctum parent categories exist
+    const missingKeys = ['pooja', 'stotras', 'slokas', 'songs', 'live-streams', 'panchangam', 'festivals', 'temples', 'donations'];
+    for (const mKey of missingKeys) {
+      if (!seenCanonicals.has(mKey)) {
+        const info = CANONICAL_MAP[mKey];
+        if (info) {
+          result.push({
+            id: info.order,
+            slug: mKey,
+            title: info.titles[targetLang] || info.titles['en'] || mKey,
+            parentId: null,
+            order: info.order,
+            subcategoriesCount: 0
+          });
+        }
+      }
+    }
+
+    result.sort((a, b) => (a.order || 0) - (b.order || 0));
+    return result;
   }
 
   // 5. Subcategories CRUD (Items based on categories with parent filtering)
@@ -942,7 +1100,8 @@ export class AdminController {
     @Query('limit') limit: string = '100',
     @Query('search') search?: string,
     @Query('lang') lang: string = 'te',
-    @Query('parentId') parentId?: string
+    @Query('parentId') parentId?: string,
+    @Query('status') status?: string
   ) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const take = Math.min(200, Math.max(1, parseInt(limit, 10) || 100));
@@ -951,66 +1110,68 @@ export class AdminController {
     let targetParentCondition: any = { not: null };
 
     if (parentId && parentId !== 'all') {
-      const parsed = parseInt(parentId, 10);
-      if (!isNaN(parsed) && parsed > 0) {
-        targetParentCondition = parsed;
-      } else {
-        try {
-          let parentMatch: any = null;
-          const cleanPid = parentId.toLowerCase().trim();
-          if (cleanPid === 'pooja' || cleanPid === 'pooja-vidhanam' || cleanPid === 'poojalu-vrathaalu' || cleanPid === '113') {
-            parentMatch = await this.prisma.contentCategory.findFirst({
-              where: {
-                OR: [
-                  { id: 113 },
-                  { slug: 'pooja-vidhanam' }
-                ],
-                parentId: null
-              }
-            });
-            if (!parentMatch) {
-              parentMatch = await this.prisma.contentCategory.findFirst({
-                where: {
-                  OR: [
-                    { slug: 'poojalu-vrathaalu' },
-                    { slug: 'pooja' }
-                  ],
-                  parentId: null
-                }
-              });
-            }
-          } else if (cleanPid === 'stotras' || cleanPid === 'divine-stotras' || cleanPid === '114' || cleanPid === '4') {
-            parentMatch = await this.prisma.contentCategory.findFirst({
-              where: {
-                OR: [
-                  { id: 114 },
-                  { slug: 'stotras' },
-                  { id: 4 },
-                  { slug: 'divine-stotras' },
-                  { slug: 'stotramulu' }
-                ],
-                parentId: null
-              }
-            });
-          } else {
-            parentMatch = await this.prisma.contentCategory.findFirst({
-              where: {
-                OR: [
-                  { slug: parentId },
-                  { slug: cleanPid }
-                ],
-                parentId: null
-              }
-            });
-          }
-          if (parentMatch) {
-            targetParentCondition = parentMatch.id;
-          } else {
-            targetParentCondition = -999999;
-          }
-        } catch (_) {
+      try {
+        let parentMatches: any[] = [];
+        const cleanPid = String(parentId).toLowerCase().trim();
+        const parsed = parseInt(cleanPid, 10);
+
+        // First look up by numeric ID or slug if provided
+        let initialMatch: any = null;
+        if (!isNaN(parsed) && parsed > 0) {
+          initialMatch = await this.prisma.contentCategory.findUnique({ where: { id: parsed } });
+        } else {
+          initialMatch = await this.prisma.contentCategory.findFirst({
+            where: { OR: [{ slug: parentId }, { slug: cleanPid }] }
+          });
+        }
+
+        const matchedSlug = String(initialMatch?.slug || cleanPid).toLowerCase();
+
+        if (
+          ['pooja', 'pooja-vidhanam', 'poojalu-vrathaalu', '113'].includes(cleanPid) ||
+          ['pooja', 'pooja-vidhanam', 'poojalu-vrathaalu'].includes(matchedSlug)
+        ) {
+          parentMatches = await this.prisma.contentCategory.findMany({
+            where: { OR: [{ id: 113 }, { slug: 'pooja-vidhanam' }, { slug: 'pooja' }], parentId: null }
+          });
+        } else if (
+          ['stotras', 'divine-stotras', '114', '4'].includes(cleanPid) ||
+          ['stotras', 'divine-stotras'].includes(matchedSlug)
+        ) {
+          parentMatches = await this.prisma.contentCategory.findMany({
+            where: { OR: [{ id: 114 }, { slug: 'stotras' }, { slug: 'divine-stotras' }, { id: 4 }], parentId: null }
+          });
+        } else if (
+          ['slokas', 'daily-slokas', '115'].includes(cleanPid) ||
+          ['slokas', 'daily-slokas'].includes(matchedSlug)
+        ) {
+          parentMatches = await this.prisma.contentCategory.findMany({
+            where: { OR: [{ id: 115 }, { slug: 'slokas' }, { slug: 'daily-slokas' }], parentId: null }
+          });
+        } else if (
+          ['songs', 'bhajans', 'bhajans-songs', '116'].includes(cleanPid) ||
+          ['songs', 'bhajans', 'bhajans-songs'].includes(matchedSlug)
+        ) {
+          parentMatches = await this.prisma.contentCategory.findMany({
+            where: { OR: [{ id: 116 }, { slug: 'songs' }, { slug: 'bhajans' }, { slug: 'bhajans-songs' }], parentId: null }
+          });
+        } else if (initialMatch) {
+          parentMatches = [initialMatch];
+        }
+
+        if (parentMatches.length > 0) {
+          const rootIds = parentMatches.map((p) => p.id);
+          const childCats = await this.prisma.contentCategory.findMany({
+            where: { parentId: { in: rootIds }, isArchived: false },
+            select: { id: true }
+          });
+          const allFamilyIds = Array.from(new Set([...rootIds, ...childCats.map((c) => c.id)]));
+          targetParentCondition = { in: allFamilyIds };
+        } else {
           targetParentCondition = -999999;
         }
+      } catch (_) {
+        targetParentCondition = -999999;
       }
     }
 
@@ -1042,7 +1203,8 @@ export class AdminController {
           orderBy: { displayOrder: 'asc' },
           include: {
             parent: { include: { translations: true } },
-            translations: { include: { language: true } }
+            translations: { include: { language: true } },
+            _count: { select: { devotionalContents: true, subcategories: true } }
           }
         })
       ]);
@@ -1052,17 +1214,27 @@ export class AdminController {
 
     if (items.length > 0) {
       let customImages: Record<string, string> = {};
+      let customDeities: Record<string, string> = {};
+      let customStatuses: Record<string, string> = {};
       try {
-        const imgSetting = await this.prisma.appSetting.findUnique({ where: { key: 'subcategory_images' } });
+        const [imgSetting, deitySetting, statusSetting] = await Promise.all([
+          this.prisma.appSetting.findUnique({ where: { key: 'subcategory_images' } }),
+          this.prisma.appSetting.findUnique({ where: { key: 'subcategory_deities' } }),
+          this.prisma.appSetting.findUnique({ where: { key: 'subcategory_statuses' } })
+        ]);
         if (imgSetting && imgSetting.value) customImages = JSON.parse(imgSetting.value);
-      } catch (_) {}
+        if (deitySetting && deitySetting.value) customDeities = JSON.parse(deitySetting.value);
+        if (statusSetting && statusSetting.value) customStatuses = JSON.parse(statusSetting.value);
+      } catch (_) { }
 
       const totalPages = Math.ceil(totalRecords / take);
-      const formatted = items.map(cat => {
+      let formatted = items.map(cat => {
         const preferred = cat.translations.find((t: any) => t.language?.code === lang) || cat.translations[0];
         const parentPref = cat.parent?.translations?.find((t: any) => t.languageId === preferred?.languageId) || cat.parent?.translations?.[0];
         const pSlug = cat.parent?.slug || 'pooja';
         const customImg = customImages[String(cat.id)] || customImages[cat.slug];
+        const deityId = customDeities[String(cat.id)] || customDeities[cat.slug] || 'ayyappa';
+        const subStatus = customStatuses[String(cat.id)] || customStatuses[cat.slug] || 'active';
 
         // Format clean title if not in DB translations
         const titleFormatted = cat.slug
@@ -1072,6 +1244,12 @@ export class AdminController {
         const finalTitle = (preferred?.title && preferred.title !== cat.slug)
           ? preferred.title
           : titleFormatted;
+
+        const devCount = cat._count?.devotionalContents ?? 0;
+        const childTypesCount = cat._count?.subcategories ?? 0;
+        const combinedTypesCount = devCount > 0 && childTypesCount > 0
+          ? (devCount + childTypesCount)
+          : (devCount || childTypesCount || 0);
 
         return {
           id: String(cat.id),
@@ -1083,19 +1261,27 @@ export class AdminController {
           parentTitle: parentPref ? parentPref.title : pSlug,
           displayOrder: cat.displayOrder,
           isAudio: cat.isAudio,
+          typesCount: combinedTypesCount,
+          deityId,
+          status: subStatus,
+          isActive: subStatus === 'active',
           imageUrl: customImg || resolveCategoryCardArtwork(cat.slug, finalTitle, pSlug, cat.displayOrder),
           image: customImg || resolveCategoryCardArtwork(cat.slug, finalTitle, pSlug, cat.displayOrder),
           createdAt: cat.createdAt
         };
       });
 
+      if (status && status !== 'all') {
+        formatted = formatted.filter(s => s.status === status);
+      }
+
       return {
         data: formatted,
         meta: {
           page: pageNum,
           limit: take,
-          totalRecords,
-          totalPages,
+          totalRecords: (status && status !== 'all') ? formatted.length : totalRecords,
+          totalPages: (status && status !== 'all') ? Math.ceil(formatted.length / take) : totalPages,
           hasNextPage: pageNum < totalPages,
           hasPreviousPage: pageNum > 1
         }
@@ -1126,10 +1312,21 @@ export class AdminController {
     const where: any = isNum ? { id: Number(id) } : { slug: id };
 
     let customImages: Record<string, string> = {};
+    let customDeities: Record<string, string> = {};
+    let customStatuses: Record<string, string> = {};
+    let typeStatuses: Record<string, string> = {};
     try {
-      const imgSetting = await this.prisma.appSetting.findUnique({ where: { key: 'subcategory_images' } });
+      const [imgSetting, deitySetting, statusSetting, typeStatusSetting] = await Promise.all([
+        this.prisma.appSetting.findUnique({ where: { key: 'subcategory_images' } }),
+        this.prisma.appSetting.findUnique({ where: { key: 'subcategory_deities' } }),
+        this.prisma.appSetting.findUnique({ where: { key: 'subcategory_statuses' } }),
+        this.prisma.appSetting.findUnique({ where: { key: 'type_statuses' } })
+      ]);
       if (imgSetting && imgSetting.value) customImages = JSON.parse(imgSetting.value);
-    } catch (_) {}
+      if (deitySetting && deitySetting.value) customDeities = JSON.parse(deitySetting.value);
+      if (statusSetting && statusSetting.value) customStatuses = JSON.parse(statusSetting.value);
+      if (typeStatusSetting && typeStatusSetting.value) typeStatuses = JSON.parse(typeStatusSetting.value);
+    } catch (_) { }
 
     try {
       const cat = await this.prisma.contentCategory.findFirst({
@@ -1146,7 +1343,6 @@ export class AdminController {
             include: { language: true }
           },
           devotionalContents: {
-            where: { isPublished: true },
             orderBy: { displayOrder: 'asc' }
           },
           subcategories: {
@@ -1185,13 +1381,14 @@ export class AdminController {
               where: { key: { in: contentKeys } }
             });
             for (const s of contentSettings) {
-              try { contentSettingMap.set(s.key, JSON.parse(s.value)); } catch {}
+              try { contentSettingMap.set(s.key, JSON.parse(s.value)); } catch { }
             }
-          } catch {}
+          } catch { }
         }
 
         const contents = cat.devotionalContents.map((d: any) => {
           const loc = contentSettingMap.get(`devotional_content_${d.id}_${lang.toLowerCase()}`);
+          const cStatus = typeStatuses[String(d.id)] || (d.isPublished !== false ? 'active' : 'inactive');
           return {
             id: d.id,
             title: loc?.title || d.title,
@@ -1199,6 +1396,8 @@ export class AdminController {
             sacredText: loc?.sacredText || d.sacredText || null,
             meaning: loc?.meaning || d.meaning || null,
             displayOrder: d.displayOrder,
+            status: cStatus,
+            isPublished: cStatus === 'active',
             hasExactTranslation: Boolean(loc)
           };
         });
@@ -1212,6 +1411,8 @@ export class AdminController {
             description: subPref ? subPref.description : null
           };
         });
+
+        const catStatus = customStatuses[String(cat.id)] || customStatuses[cat.slug] || 'active';
 
         return {
           success: true,
@@ -1229,7 +1430,11 @@ export class AdminController {
             parentSlug: pSlug,
             displayOrder: cat.displayOrder,
             isAudio: cat.isAudio,
+            typesCount: (contents.length || 0) + (subcategories.length || 0),
             isSubcategory: Boolean(cat.parentId),
+            status: catStatus,
+            isActive: catStatus === 'active',
+            deityId: customDeities[String(cat.id)] || customDeities[cat.slug] || 'ayyappa',
             imageUrl: customImg || resolveCategoryCardArtwork(cat.slug, preferred ? preferred.title : cat.slug, pSlug, cat.displayOrder),
             image: customImg || resolveCategoryCardArtwork(cat.slug, preferred ? preferred.title : cat.slug, pSlug, cat.displayOrder),
             translations: allTranslations,
@@ -1253,10 +1458,11 @@ export class AdminController {
     @Query('page') page: string = '1',
     @Query('limit') limit: string = '20',
     @Query('search') search?: string,
-    @Query('categoryId') categoryId?: string
+    @Query('categoryId') categoryId?: string,
+    @Query('status') status?: string
   ) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const take = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+    const take = Math.min(5000, Math.max(1, parseInt(limit, 10) || 20));
     const skip = (pageNum - 1) * take;
 
     const where: any = {};
@@ -1269,7 +1475,7 @@ export class AdminController {
     }
 
     try {
-      const [totalRecords, items] = await Promise.all([
+      const [totalRecords, items, typeStatusSetting] = await Promise.all([
         this.prisma.devotionalContent.count({ where }),
         this.prisma.devotionalContent.findMany({
           where,
@@ -1277,16 +1483,35 @@ export class AdminController {
           take,
           orderBy: { displayOrder: 'asc' },
           include: { category: true }
-        })
+        }),
+        this.prisma.appSetting.findUnique({ where: { key: 'type_statuses' } })
       ]);
 
+      let typeStatuses: Record<string, string> = {};
+      if (typeStatusSetting && typeStatusSetting.value) {
+        try { typeStatuses = JSON.parse(typeStatusSetting.value); } catch { }
+      }
+
+      let formatted = items.map((i: any) => {
+        const itemStatus = typeStatuses[String(i.id)] || (i.isPublished !== false ? 'active' : 'inactive');
+        return {
+          ...i,
+          status: itemStatus,
+          isPublished: itemStatus === 'active'
+        };
+      });
+
+      if (status && status !== 'all') {
+        formatted = formatted.filter((i: any) => i.status === status);
+      }
+
       return {
-        data: items,
+        data: formatted,
         meta: {
           page: pageNum,
           limit: take,
-          totalRecords,
-          totalPages: Math.ceil(totalRecords / take),
+          totalRecords: (status && status !== 'all') ? formatted.length : totalRecords,
+          totalPages: (status && status !== 'all') ? Math.ceil(formatted.length / take) : Math.ceil(totalRecords / take),
           hasNextPage: pageNum < Math.ceil(totalRecords / take),
           hasPreviousPage: pageNum > 1
         }
@@ -1338,6 +1563,12 @@ export class AdminController {
       throw new NotFoundException(`Devotional content #${id} not found.`);
     }
 
+    let typeStatuses: Record<string, string> = {};
+    try {
+      const typeStatusSetting = await this.prisma.appSetting.findUnique({ where: { key: 'type_statuses' } });
+      if (typeStatusSetting && typeStatusSetting.value) typeStatuses = JSON.parse(typeStatusSetting.value);
+    } catch { }
+
     // Check localized translations from appSetting for requested lang
     let locSetting: any = null;
     try {
@@ -1345,7 +1576,7 @@ export class AdminController {
         where: { key: `devotional_content_${item.id}_${lang.toLowerCase()}` }
       });
       if (s && s.value) locSetting = JSON.parse(s.value);
-    } catch {}
+    } catch { }
 
     // Find all translations for this content in appSetting
     const allSettings = await this.prisma.appSetting.findMany({
@@ -1362,8 +1593,10 @@ export class AdminController {
           sacredText: val.sacredText,
           meaning: val.meaning
         });
-      } catch {}
+      } catch { }
     }
+
+    const itemStatus = typeStatuses[String(item.id)] || (item.isPublished !== false ? 'active' : 'inactive');
 
     return {
       success: true,
@@ -1374,6 +1607,9 @@ export class AdminController {
         slug: item.slug,
         sacredText: locSetting?.sacredText || item.sacredText || '',
         meaning: locSetting?.meaning || item.meaning || '',
+        featuredImage: item.featuredImage || null,
+        image: item.featuredImage || null,
+        imageUrl: item.featuredImage || null,
         exactTitle: locSetting ? locSetting.title : null,
         exactSacredText: locSetting ? locSetting.sacredText : null,
         exactMeaning: locSetting ? locSetting.meaning : null,
@@ -1381,7 +1617,8 @@ export class AdminController {
         requestedLang: lang,
         translations: contentTranslations,
         displayOrder: item.displayOrder,
-        isPublished: item.isPublished,
+        status: itemStatus,
+        isPublished: itemStatus === 'active',
         createdAt: item.createdAt,
         updatedAt: item.updatedAt,
         category: item.category ? {
@@ -1403,7 +1640,13 @@ export class AdminController {
   }
 
   @Post('content')
-  async createDevotionalContent(@Body() body: { categoryId: number; title: string; slug: string; sacredText?: string; meaning?: string; displayOrder?: number; isPublished?: boolean; lang?: string }) {
+  async createDevotionalContent(@Body() body: { categoryId: number; title: string; slug: string; sacredText?: string; meaning?: string; displayOrder?: number; isPublished?: boolean; status?: string; lang?: string; image?: string; featuredImage?: string }) {
+    const statusVal = body.status || (body.isPublished !== false ? 'active' : 'inactive');
+    let finalImg = (body.featuredImage || body.image || '').trim();
+    if (finalImg.startsWith('data:image/')) {
+      finalImg = this.saveBase64Image(finalImg, 'content');
+    }
+
     const created = await this.prisma.devotionalContent.create({
       data: {
         categoryId: Number(body.categoryId),
@@ -1411,10 +1654,27 @@ export class AdminController {
         slug: body.slug || `content-${Date.now()}`,
         sacredText: body.sacredText || '',
         meaning: body.meaning || '',
+        featuredImage: finalImg || null,
         displayOrder: body.displayOrder !== undefined ? Number(body.displayOrder) : 0,
-        isPublished: body.isPublished !== undefined ? Boolean(body.isPublished) : true
+        isPublished: statusVal === 'active'
       }
     });
+
+    if (body.status !== undefined) {
+      try {
+        const typeStatusSetting = await this.prisma.appSetting.findUnique({ where: { key: 'type_statuses' } });
+        let map: Record<string, string> = {};
+        if (typeStatusSetting && typeStatusSetting.value) {
+          try { map = JSON.parse(typeStatusSetting.value); } catch { }
+        }
+        map[String(created.id)] = body.status;
+        await this.prisma.appSetting.upsert({
+          where: { key: 'type_statuses' },
+          update: { value: JSON.stringify(map) },
+          create: { key: 'type_statuses', value: JSON.stringify(map), description: 'Subcategory Type Statuses Map' }
+        });
+      } catch (_) { }
+    }
 
     if (body.lang) {
       const contentKey = `devotional_content_${created.id}_${String(body.lang).toLowerCase()}`;
@@ -1440,12 +1700,25 @@ export class AdminController {
       });
     }
 
-    return { success: true, data: created };
+    return { success: true, data: { ...created, status: statusVal, image: created.featuredImage, imageUrl: created.featuredImage } };
   }
 
   @Put('content/:id')
   async updateDevotionalContent(@Param('id') id: string, @Body() body: any) {
     const numId = parseInt(id, 10);
+    const statusVal = body.status !== undefined ? body.status : (body.isPublished !== undefined ? (body.isPublished ? 'active' : 'inactive') : undefined);
+    const isPubVal = statusVal !== undefined ? (statusVal === 'active') : (body.isPublished !== undefined ? Boolean(body.isPublished) : undefined);
+
+    let finalImg: string | undefined = undefined;
+    if (body.featuredImage !== undefined || body.image !== undefined) {
+      const rawImg = (body.featuredImage || body.image || '').trim();
+      if (rawImg.startsWith('data:image/')) {
+        finalImg = this.saveBase64Image(rawImg, 'content');
+      } else {
+        finalImg = rawImg || null;
+      }
+    }
+
     const updated = await this.prisma.devotionalContent.update({
       where: { id: numId },
       data: {
@@ -1453,10 +1726,27 @@ export class AdminController {
         slug: body.slug,
         sacredText: body.sacredText,
         meaning: body.meaning,
+        ...(finalImg !== undefined ? { featuredImage: finalImg } : {}),
         displayOrder: body.displayOrder !== undefined ? Number(body.displayOrder) : undefined,
-        isPublished: body.isPublished !== undefined ? Boolean(body.isPublished) : undefined
+        isPublished: isPubVal
       }
     });
+
+    if (body.status !== undefined) {
+      try {
+        const typeStatusSetting = await this.prisma.appSetting.findUnique({ where: { key: 'type_statuses' } });
+        let map: Record<string, string> = {};
+        if (typeStatusSetting && typeStatusSetting.value) {
+          try { map = JSON.parse(typeStatusSetting.value); } catch { }
+        }
+        map[String(numId)] = body.status;
+        await this.prisma.appSetting.upsert({
+          where: { key: 'type_statuses' },
+          update: { value: JSON.stringify(map) },
+          create: { key: 'type_statuses', value: JSON.stringify(map), description: 'Subcategory Type Statuses Map' }
+        });
+      } catch (_) { }
+    }
 
     if (body.lang) {
       const contentKey = `devotional_content_${numId}_${String(body.lang).toLowerCase()}`;
@@ -1482,7 +1772,22 @@ export class AdminController {
       });
     }
 
-    return { success: true, data: updated };
+    return { success: true, data: { ...updated, status: statusVal, image: updated.featuredImage, imageUrl: updated.featuredImage } };
+  }
+
+  @Post('content/:id/image')
+  async uploadContentImage(@Param('id') id: string, @Body() body: { image: string }) {
+    if (!body || !body.image) throw new BadRequestException('Image payload required');
+    const numId = parseInt(id, 10);
+    let finalUrl = body.image.trim();
+    if (finalUrl.startsWith('data:image/')) {
+      finalUrl = this.saveBase64Image(finalUrl, 'content');
+    }
+    await this.prisma.devotionalContent.update({
+      where: { id: numId },
+      data: { featuredImage: finalUrl }
+    });
+    return { success: true, imageUrl: finalUrl, featuredImage: finalUrl, image: finalUrl };
   }
 
   @Delete('content/:id')
@@ -1508,7 +1813,7 @@ export class AdminController {
   }
 
 
-    // 7. Audio & Media Asset Management
+  // 7. Audio & Media Asset Management
   @Get('media/audio')
   async getAudioList(
     @Query('page') page: string = '1',
@@ -1830,12 +2135,12 @@ export class AdminController {
 
       if (overrideMap.has(iso)) {
         const ov = overrideMap.get(iso);
-        const trans = ov.translations?.find((t: any) => t.language?.code === lang) 
+        const trans = ov.translations?.find((t: any) => t.language?.code === lang)
           || ov.translations?.[0] || {};
         let details: any = {};
         try {
           if (trans.detailsJson) details = JSON.parse(trans.detailsJson);
-        } catch (_) {}
+        } catch (_) { }
 
         days.push({
           id: ov.id,
@@ -2225,17 +2530,21 @@ export class AdminController {
     }
   }
 
-  // 11. User Management
+  // 11. User Management (Customer / Devotee DB-driven endpoints)
   @Get('users')
   async getUsers(
     @Query('page') page: string = '1',
     @Query('limit') limit: string = '20',
     @Query('search') search?: string,
     @Query('status') status?: string,
+    @Query('accountStatus') accountStatus?: string,
+    @Query('customerOnly') customerOnly?: string,
+    @Query('lang') lang: string = 'en',
   ) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const take = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
     const skip = (pageNum - 1) * take;
+    const targetLang = (lang || 'en').toLowerCase().trim();
 
     const where: any = {};
     if (status === 'soft_deleted') {
@@ -2247,35 +2556,192 @@ export class AdminController {
       where.isDeleted = false;
     }
 
-    if (search) {
+    const acctFilter = String(accountStatus || '').trim().toUpperCase();
+    if (acctFilter === 'ACTIVE') {
+      where.isSuspended = false;
+    } else if (acctFilter === 'INACTIVE') {
+      where.isSuspended = true;
+    }
+
+    if (customerOnly === 'true') {
+      where.templeMemberships = { none: {} };
+      where.dharmaKarthaStatus = 'NONE';
+      where.userRoles = { none: { role: { code: 'DHARMA_KARTHA' } } };
+    }
+
+    if (search && search.trim()) {
+      const q = search.trim();
       where.OR = [
-        { phoneNumber: { contains: search } },
-        { fullName: { contains: search } },
-        { deviceUuid: { contains: search } }
+        { phoneNumber: { contains: q } },
+        { fullName: { contains: q } },
+        { email: { contains: q } },
+        { city: { contains: q } },
+        { state: { contains: q } },
+        { district: { contains: q } },
+        { pincode: { contains: q } },
+        { deviceUuid: { contains: q } },
       ];
     }
 
-    const [totalRecords, users] = await Promise.all([
-      this.prisma.appUser.count({ where }),
-      this.prisma.appUser.findMany({
-        where,
-        skip,
-        take,
-        orderBy: { updatedAt: 'desc' }
-      })
-    ]);
+    try {
+      const [totalRecords, users] = await Promise.all([
+        this.prisma.appUser.count({ where }),
+        this.prisma.appUser.findMany({
+          where,
+          skip,
+          take,
+          include: {
+            rashi: {
+              include: {
+                translations: {
+                  where: { language: { code: targetLang } },
+                },
+              },
+            },
+            nakshatra: {
+              include: {
+                translations: {
+                  where: { language: { code: targetLang } },
+                },
+              },
+            },
+          },
+          orderBy: { updatedAt: 'desc' },
+        }),
+      ]);
 
-    return {
-      data: users,
-      meta: {
-        page: pageNum,
-        limit: take,
-        totalRecords,
-        totalPages: Math.ceil(totalRecords / take),
-        hasNextPage: pageNum < Math.ceil(totalRecords / take),
-        hasPreviousPage: pageNum > 1
+      const mapped = users.map((u: any) => {
+        const { passwordHash, passwordAlgo, ...safeUser } = u;
+        return {
+          ...safeUser,
+          mobileVerified: Boolean(u.mobileVerified),
+          emailVerified: Boolean(u.emailVerified),
+          hasPassword: Boolean(passwordHash),
+          passwordUpdatedAt: u.passwordUpdatedAt || null,
+          linkedProviders: [
+            u.phoneNumber ? 'MOBILE' : null,
+            u.email && u.emailVerified ? 'EMAIL' : null,
+            u.googleId ? 'GOOGLE' : null,
+            u.appleId ? 'APPLE' : null,
+          ].filter(Boolean),
+          dateOfBirth: u.dateOfBirth ? new Date(u.dateOfBirth).toISOString().split('T')[0] : null,
+          rashiName: u.rashi?.translations?.[0]?.name || u.rashi?.code || null,
+          nakshatraName: u.nakshatra?.translations?.[0]?.name || u.nakshatra?.code || null,
+        };
+      });
+
+      return {
+        data: mapped,
+        meta: {
+          page: pageNum,
+          limit: take,
+          totalRecords,
+          totalPages: Math.max(1, Math.ceil(totalRecords / take)),
+          hasNextPage: pageNum < Math.ceil(totalRecords / take),
+          hasPreviousPage: pageNum > 1,
+        },
+      };
+    } catch (err: any) {
+      console.warn('[Admin] getUsers Prisma query fallback to raw SQL:', err?.message || err);
+      try {
+        const rows: any[] = await this.prisma.$queryRawUnsafe(
+          'SELECT * FROM `app_users` ORDER BY `id` DESC',
+        );
+
+        let filtered = Array.isArray(rows) ? rows : [];
+        if (status === 'soft_deleted') {
+          filtered = filtered.filter((u: any) => Boolean(u.is_deleted));
+        } else if (status === 'deletion_requested') {
+          filtered = filtered.filter((u: any) => Boolean(u.deletion_requested) && !Boolean(u.is_deleted));
+        } else if (status === 'active') {
+          filtered = filtered.filter((u: any) => !Boolean(u.is_deleted));
+        }
+
+        if (customerOnly === 'true') {
+          try {
+            const memberships: any[] = await this.prisma.$queryRawUnsafe(
+              'SELECT DISTINCT `user_id` FROM `temple_memberships`',
+            );
+            const dkIds = new Set(memberships.map((m: any) => Number(m.user_id)));
+            filtered = filtered.filter((u: any) => !dkIds.has(Number(u.id)));
+          } catch (_) {
+            // temple_memberships table may not exist in this DB
+          }
+        }
+
+        if (search && search.trim()) {
+          const q = search.trim().toLowerCase();
+          filtered = filtered.filter((u: any) =>
+            [
+              u.phone_number,
+              u.full_name,
+              u.email,
+              u.city,
+              u.state,
+              u.district,
+              u.pincode,
+              u.device_uuid,
+            ].some((val) => val && String(val).toLowerCase().includes(q)),
+          );
+        }
+
+        const totalRecords = filtered.length;
+        const sliced = filtered.slice(skip, skip + take);
+
+        const mapped = sliced.map((u: any) => ({
+          id: Number(u.id),
+          phoneNumber: u.phone_number ?? null,
+          email: u.email ?? null,
+          fullName: u.full_name ?? null,
+          deviceUuid: u.device_uuid ?? null,
+          preferredLang: u.preferred_lang || 'te',
+          dateOfBirth: u.date_of_birth ? new Date(u.date_of_birth).toISOString().split('T')[0] : null,
+          gender: u.gender ?? null,
+          rashiId: u.rashi_id != null ? Number(u.rashi_id) : null,
+          nakshatraId: u.nakshatra_id != null ? Number(u.nakshatra_id) : null,
+          profileImageUrl: u.profile_image_url ?? null,
+          addressLine: u.address_line ?? null,
+          state: u.state ?? null,
+          district: u.district ?? null,
+          city: u.city ?? null,
+          pincode: u.pincode ?? null,
+          devotionalUpdatesEnabled: u.devotional_updates_enabled !== undefined ? Boolean(u.devotional_updates_enabled) : true,
+          profileOnboardingStatus: u.profile_onboarding_status ?? null,
+          isSuspended: Boolean(u.is_suspended),
+          status: Boolean(u.is_suspended) ? 'INACTIVE' : 'ACTIVE',
+          isDeleted: Boolean(u.is_deleted),
+          deletionRequested: Boolean(u.deletion_requested),
+          createdAt: u.created_at,
+          updatedAt: u.updated_at,
+        }));
+
+        return {
+          data: mapped,
+          meta: {
+            page: pageNum,
+            limit: take,
+            totalRecords,
+            totalPages: Math.max(1, Math.ceil(totalRecords / take)),
+            hasNextPage: pageNum < Math.ceil(totalRecords / take),
+            hasPreviousPage: pageNum > 1,
+          },
+        };
+      } catch (rawErr: any) {
+        console.error('[Admin] getUsers raw SQL error:', rawErr?.message || rawErr);
+        return {
+          data: [],
+          error: rawErr?.message || 'Database query failed',
+          meta: {
+            page: pageNum,
+            limit: take,
+            totalRecords: 0,
+            totalPages: 1,
+            hasNextPage: false,
+            hasPreviousPage: false,
+          },
+        };
       }
-    };
+    }
   }
 
   // 11b. Specific Endpoint: Pending Account Deletion Requests
@@ -2331,63 +2797,426 @@ export class AdminController {
     }
   }
 
-  // 11d. Dharma Kartha Records with full Temple details (Events, Festivals, Contact, Timings & Aarthi, Gallery, Speciality, About)
-  @Get('dharma-karthas')
-  async getDharmaKarthas(
-    @Query('search') search?: string,
-    @Query('page') page: string = '1',
-    @Query('limit') limit: string = '50',
-  ) {
-    const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const take = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
-    const skip = (pageNum - 1) * take;
-
+  // 11c-2. Get Single Customer (AppUser) by ID directly from DB
+  @Get('users/:id')
+  async getUserById(@Param('id') id: string, @Query('lang') lang: string = 'en') {
+    const userId = Number(id);
+    if (!Number.isFinite(userId)) {
+      throw new NotFoundException('Customer user not found');
+    }
+    const targetLang = (lang || 'en').toLowerCase().trim();
     try {
-      // Find all Dharma Karthas with their memberships and full temple associations
-      const memberships = await (this.prisma as any).templeMembership.findMany({
-        where: search ? {
-          OR: [
-            { user: { fullName: { contains: search } } },
-            { user: { phoneNumber: { contains: search } } },
-            { temple: { name: { contains: search } } },
-            { temple: { city: { contains: search } } },
-            { temple: { state: { contains: search } } },
-          ],
-        } : undefined,
+      const user: any = await this.prisma.appUser.findUnique({
+        where: { id: userId },
         include: {
-          user: {
-            select: {
-              id: true,
-              fullName: true,
-              phoneNumber: true,
-              email: true,
-              city: true,
-              state: true,
-              profileImageUrl: true,
-              createdAt: true,
-              isSuspended: true,
-              addressLine: true,
+          rashi: {
+            include: {
+              translations: {
+                where: { language: { code: targetLang } },
+              },
             },
           },
-          temple: {
+          nakshatra: {
             include: {
-              timings: {
-                orderBy: { sortOrder: 'asc' },
-              },
-              festivals: {
-                orderBy: { startDate: 'asc' },
-              },
-              events: {
-                orderBy: { startDate: 'asc' },
-              },
-              gallery: {
-                orderBy: { sortOrder: 'asc' },
+              translations: {
+                where: { language: { code: targetLang } },
               },
             },
           },
         },
-        orderBy: { id: 'desc' },
       });
+      if (!user) {
+        throw new NotFoundException('Customer user not found');
+      }
+      const { passwordHash, passwordAlgo, ...safeUser } = user;
+      return {
+        success: true,
+        data: {
+          ...safeUser,
+          mobileVerified: Boolean(user.mobileVerified),
+          emailVerified: Boolean(user.emailVerified),
+          hasPassword: Boolean(passwordHash),
+          passwordUpdatedAt: user.passwordUpdatedAt || null,
+          linkedProviders: [
+            user.phoneNumber ? 'MOBILE' : null,
+            user.email && user.emailVerified ? 'EMAIL' : null,
+            user.googleId ? 'GOOGLE' : null,
+            user.appleId ? 'APPLE' : null,
+          ].filter(Boolean),
+          dateOfBirth: user.dateOfBirth ? new Date(user.dateOfBirth).toISOString().split('T')[0] : null,
+          rashiName: user.rashi?.translations?.[0]?.name || user.rashi?.code || null,
+          nakshatraName: user.nakshatra?.translations?.[0]?.name || user.nakshatra?.code || null,
+        },
+      };
+    } catch (err: any) {
+      if (err instanceof NotFoundException) throw err;
+      console.warn('[Admin] getUserById raw SQL fallback:', err?.message || err);
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        'SELECT * FROM `app_users` WHERE `id` = ? LIMIT 1',
+        userId,
+      );
+      if (!rows || rows.length === 0) {
+        throw new NotFoundException('Customer user not found');
+      }
+      const u = rows[0];
+      return {
+        success: true,
+        data: {
+          id: u.id,
+          phoneNumber: u.phone_number,
+          email: u.email,
+          fullName: u.full_name,
+          deviceUuid: u.device_uuid,
+          preferredLang: u.preferred_lang || 'te',
+          dateOfBirth: u.date_of_birth ? new Date(u.date_of_birth).toISOString().split('T')[0] : null,
+          gender: u.gender,
+          rashiId: u.rashi_id,
+          nakshatraId: u.nakshatra_id,
+          profileImageUrl: u.profile_image_url,
+          addressLine: u.address_line,
+          state: u.state,
+          district: u.district,
+          city: u.city,
+          pincode: u.pincode,
+          devotionalUpdatesEnabled: Boolean(u.devotional_updates_enabled),
+          profileOnboardingStatus: u.profile_onboarding_status,
+          isSuspended: Boolean(u.is_suspended),
+          status: Boolean(u.is_suspended) ? 'INACTIVE' : 'ACTIVE',
+          isDeleted: Boolean(u.is_deleted),
+          createdAt: u.created_at,
+          updatedAt: u.updated_at,
+        },
+      };
+    }
+  }
+
+  // 11c-3. Update Customer (AppUser) by ID directly in DB
+  @Put('users/:id')
+  async updateUser(@Param('id') id: string, @Body() body: any) {
+    const userId = Number(id);
+    const existing = await this.prisma.appUser.findUnique({ where: { id: userId } });
+    if (!existing) {
+      throw new NotFoundException('Customer user not found');
+    }
+
+    const updateData: any = {};
+    if (body.fullName !== undefined) updateData.fullName = body.fullName ? String(body.fullName).trim() : null;
+    if (body.email !== undefined) updateData.email = body.email ? String(body.email).trim() : null;
+    if (body.phoneNumber !== undefined) updateData.phoneNumber = body.phoneNumber ? String(body.phoneNumber).trim() : null;
+    if (body.gender !== undefined) updateData.gender = body.gender ? String(body.gender).trim() : null;
+    if (body.dateOfBirth !== undefined) {
+      updateData.dateOfBirth = body.dateOfBirth ? new Date(String(body.dateOfBirth).split('T')[0] + 'T00:00:00.000Z') : null;
+    }
+    if (body.rashiId !== undefined) updateData.rashiId = body.rashiId ? Number(body.rashiId) : null;
+    if (body.nakshatraId !== undefined) updateData.nakshatraId = body.nakshatraId ? Number(body.nakshatraId) : null;
+    if (body.profileImageUrl !== undefined) updateData.profileImageUrl = body.profileImageUrl ? String(body.profileImageUrl).trim() : null;
+    if (body.addressLine !== undefined) updateData.addressLine = body.addressLine ? String(body.addressLine).trim() : null;
+    if (body.state !== undefined) updateData.state = body.state ? String(body.state).trim() : null;
+    if (body.district !== undefined) updateData.district = body.district ? String(body.district).trim() : null;
+    if (body.city !== undefined) updateData.city = body.city ? String(body.city).trim() : null;
+    if (body.pincode !== undefined) updateData.pincode = body.pincode ? String(body.pincode).trim() : null;
+    if (body.preferredLang !== undefined) updateData.preferredLang = String(body.preferredLang).trim();
+    if (body.devotionalUpdatesEnabled !== undefined) updateData.devotionalUpdatesEnabled = Boolean(body.devotionalUpdatesEnabled);
+    if (body.status !== undefined) {
+      updateData.isSuspended = String(body.status).toUpperCase() === 'INACTIVE';
+    } else if (body.isSuspended !== undefined) {
+      updateData.isSuspended = Boolean(body.isSuspended);
+    }
+
+    const updated = await this.prisma.appUser.update({
+      where: { id: userId },
+      data: updateData,
+    });
+
+    if (updateData.isSuspended === true) {
+      await this.prisma.userSession
+        .updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        })
+        .catch(() => {});
+    }
+
+    return {
+      success: true,
+      message: 'Customer record updated successfully.',
+      data: {
+        ...updated,
+        status: updated.isSuspended ? 'INACTIVE' : 'ACTIVE',
+      },
+    };
+  }
+
+  // 11c-3b. Update User (Devotee / Dharma Kartha) Active/Inactive Status
+  @Patch('users/:id/status')
+  async updateUserStatus(
+    @CurrentAdmin() admin: AuthenticatedAdmin,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      userId?: number;
+      id?: number;
+      userType?: 'DEVOTEE' | 'DHARMA_KARTHA' | string;
+      status?: 'ACTIVE' | 'INACTIVE';
+      isSuspended?: boolean;
+    },
+  ) {
+    const userId = Number(body?.userId ?? body?.id ?? id);
+    if (!userId || isNaN(userId)) {
+      throw new BadRequestException('Valid user ID is required.');
+    }
+
+    const requestedSuspended =
+      body?.status !== undefined
+        ? String(body.status).toUpperCase() === 'INACTIVE'
+        : body?.isSuspended !== undefined
+          ? Boolean(body.isSuspended)
+          : undefined;
+
+    const existing = await this.prisma.appUser.findUnique({ where: { id: userId } });
+    if (!existing) {
+      const fallbackUpdated = this.dkService.setFallbackDharmaKarthaStatus(
+        userId,
+        requestedSuspended,
+      );
+      if (fallbackUpdated) {
+        return {
+          success: true,
+          message: `Account status updated to ${fallbackUpdated.isSuspended ? 'Inactive' : 'Active'}.`,
+          data: {
+            ...fallbackUpdated,
+            status: fallbackUpdated.isSuspended ? 'INACTIVE' : 'ACTIVE',
+          },
+        };
+      }
+      throw new NotFoundException('User not found.');
+    }
+
+    const nextSuspended =
+      requestedSuspended !== undefined ? requestedSuspended : !existing.isSuspended;
+
+    const updated = await this.prisma.appUser.update({
+      where: { id: userId },
+      data: { isSuspended: nextSuspended },
+      select: {
+        id: true,
+        fullName: true,
+        phoneNumber: true,
+        email: true,
+        isSuspended: true,
+      },
+    });
+
+    if (nextSuspended) {
+      await this.prisma.userSession
+        .updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        })
+        .catch(() => {});
+    }
+
+    try {
+      await this.prisma.adminAuditLog.create({
+        data: {
+          adminId: admin.id,
+          action: nextSuspended ? 'USER_SET_INACTIVE' : 'USER_SET_ACTIVE',
+          targetType: 'APP_USER',
+          targetId: String(userId),
+          detailsJson: JSON.stringify({
+            updatedBy: admin.email,
+            status: nextSuspended ? 'INACTIVE' : 'ACTIVE',
+            updatedAt: new Date().toISOString(),
+          }),
+        },
+      });
+    } catch {}
+
+    return {
+      success: true,
+      message: `Account status updated to ${nextSuspended ? 'Inactive' : 'Active'}.`,
+      data: {
+        ...updated,
+        status: updated.isSuspended ? 'INACTIVE' : 'ACTIVE',
+      },
+    };
+  }
+
+  // 11c-4. Bulk Delete Customer (AppUser) records
+  @Post('users/bulk-delete')
+  async bulkDeleteUsers(@Body() body: { ids: number[] }) {
+    const ids = Array.isArray(body?.ids) ? body.ids.map(Number).filter(Number.isFinite) : [];
+    if (ids.length === 0) {
+      return { success: false, message: 'No customer IDs provided.' };
+    }
+    const result = await this.prisma.appUser.deleteMany({
+      where: { id: { in: ids } },
+    });
+    return {
+      success: true,
+      deletedCount: result.count,
+      message: `${result.count} customer record(s) deleted from database.`,
+    };
+  }
+
+  // 11d. Dharma Kartha Records with full Temple details (Events, Festivals, Contact, Timings & Aarthi, Gallery, Speciality, About)
+  @Post('dharma-karthas/:id/review')
+  async reviewDharmaKarthaAccount(
+    @CurrentAdmin() admin: AuthenticatedAdmin,
+    @Param('id') id: string,
+    @Body() body: { status: 'APPROVED' | 'REJECTED' | 'SUSPENDED' | 'PENDING'; notes?: string },
+  ) {
+    const userId = parseInt(id, 10);
+    if (!userId || isNaN(userId)) {
+      throw new BadRequestException('Valid Dharma Kartha user ID is required.');
+    }
+    const allowedStatuses = new Set(['APPROVED', 'REJECTED', 'SUSPENDED', 'PENDING']);
+    const nextStatus = (body?.status || '').toUpperCase();
+    if (!allowedStatuses.has(nextStatus)) {
+      throw new BadRequestException('Invalid status. Must be APPROVED, REJECTED, SUSPENDED, or PENDING.');
+    }
+
+    const updated = await this.prisma.appUser.update({
+      where: { id: userId },
+      data: {
+        dharmaKarthaStatus: nextStatus,
+      },
+      select: {
+        id: true,
+        fullName: true,
+        phoneNumber: true,
+        email: true,
+        dharmaKarthaStatus: true,
+      },
+    });
+
+    try {
+      await this.prisma.adminAuditLog.create({
+        data: {
+          adminId: admin.id,
+          action: `DHARMA_KARTHA_${nextStatus}`,
+          targetType: 'APP_USER',
+          targetId: String(userId),
+          detailsJson: JSON.stringify({
+            reviewedBy: admin.email,
+            status: nextStatus,
+            notes: body?.notes || '',
+            reviewedAt: new Date().toISOString(),
+          }),
+        },
+      });
+    } catch { }
+
+    return {
+      success: true,
+      message: `Dharma Kartha status updated to ${nextStatus}.`,
+      data: updated,
+    };
+  }
+
+  @Get('dharma-karthas')
+  async getDharmaKarthas(
+    @Query('search') search?: string,
+    @Query('accountStatus') accountStatus?: string,
+    @Query('page') page: string = '1',
+    @Query('limit') limit: string = '20',
+  ) {
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const take = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+    const skip = (pageNum - 1) * take;
+    const acctFilter = String(accountStatus || '').trim().toUpperCase();
+
+    try {
+      // Find all Dharma Karthas with their memberships and full temple associations
+      const whereClause: any = {};
+      if (search && search.trim()) {
+        const q = search.trim();
+        whereClause.OR = [
+          { user: { fullName: { contains: q } } },
+          { user: { phoneNumber: { contains: q } } },
+          { user: { email: { contains: q } } },
+          { user: { city: { contains: q } } },
+          { user: { state: { contains: q } } },
+          { temple: { name: { contains: q } } },
+          { temple: { city: { contains: q } } },
+          { temple: { state: { contains: q } } },
+        ];
+      }
+      if (acctFilter === 'ACTIVE') {
+        whereClause.user = { ...(whereClause.user || {}), isSuspended: false };
+      } else if (acctFilter === 'INACTIVE') {
+        whereClause.user = { ...(whereClause.user || {}), isSuspended: true };
+      }
+
+      let memberships: any[] = [];
+      let dbReachable = false;
+      try {
+        memberships = await (this.prisma as any).templeMembership.findMany({
+          where: Object.keys(whereClause).length > 0 ? whereClause : undefined,
+          include: {
+            user: {
+              select: {
+                id: true,
+                fullName: true,
+                phoneNumber: true,
+                email: true,
+                city: true,
+                state: true,
+                profileImageUrl: true,
+                createdAt: true,
+                isSuspended: true,
+                addressLine: true,
+              },
+            },
+            temple: {
+              include: {
+                timings: {
+                  orderBy: { sortOrder: 'asc' },
+                },
+                festivals: {
+                  orderBy: { startDate: 'asc' },
+                },
+                events: {
+                  orderBy: { startDate: 'asc' },
+                },
+                gallery: {
+                  orderBy: { sortOrder: 'asc' },
+                },
+              },
+            },
+          },
+          orderBy: { id: 'desc' },
+        });
+        dbReachable = true;
+      } catch (membershipErr) {
+        console.warn('[AdminController.getDharmaKarthas] Full membership include failed, retrying without child relations:', (membershipErr as any)?.message);
+        try {
+          memberships = await (this.prisma as any).templeMembership.findMany({
+            where: Object.keys(whereClause).length > 0 ? whereClause : undefined,
+            include: {
+              user: {
+                select: {
+                  id: true,
+                  fullName: true,
+                  phoneNumber: true,
+                  email: true,
+                  city: true,
+                  state: true,
+                  profileImageUrl: true,
+                  createdAt: true,
+                  isSuspended: true,
+                  addressLine: true,
+                },
+              },
+              temple: true,
+            },
+            orderBy: { id: 'desc' },
+          });
+          dbReachable = true;
+        } catch (fallbackMembershipErr) {
+          console.warn('[AdminController.getDharmaKarthas] Membership query failed:', (fallbackMembershipErr as any)?.message);
+        }
+      }
 
       // Group by Dharma Kartha User
       const userMap = new Map<number, any>();
@@ -2405,6 +3234,7 @@ export class AdminController {
             profileImageUrl: m.user.profileImageUrl || '/images/ayyappa-icon.jpg',
             createdAt: m.user.createdAt,
             isSuspended: m.user.isSuspended,
+            status: m.user.isSuspended ? 'INACTIVE' : 'ACTIVE',
             membershipRole: m.role || 'OWNER',
             membershipStatus: m.status || 'APPROVED',
             temples: [],
@@ -2451,7 +3281,60 @@ export class AdminController {
         }
       }
 
-      const allRecords = Array.from(userMap.values());
+      // Also include registered Dharma Kartha users who haven't created a temple membership yet
+      const dkUserWhere: any = {
+        isDeleted: false,
+        OR: [
+          { userRoles: { some: { role: { code: 'DHARMA_KARTHA' } } } },
+          { dharmaKarthaStatus: { not: 'NONE' } },
+        ],
+      };
+      if (acctFilter === 'ACTIVE') dkUserWhere.isSuspended = false;
+      if (acctFilter === 'INACTIVE') dkUserWhere.isSuspended = true;
+      if (search && search.trim()) {
+        const q = search.trim();
+        dkUserWhere.AND = [
+          {
+            OR: [
+              { fullName: { contains: q } },
+              { phoneNumber: { contains: q } },
+              { email: { contains: q } },
+              { city: { contains: q } },
+              { state: { contains: q } },
+            ],
+          },
+        ];
+      }
+      const dkUsers = await this.prisma.appUser.findMany({
+        where: dkUserWhere,
+        orderBy: { id: 'desc' },
+      });
+      dbReachable = true;
+      for (const u of dkUsers) {
+        if (!userMap.has(u.id)) {
+          userMap.set(u.id, {
+            id: u.id,
+            fullName: u.fullName || 'Dharma Kartha',
+            phoneNumber: u.phoneNumber,
+            email: u.email,
+            city: u.city || 'Hyderabad',
+            state: u.state || 'Telangana',
+            profileImageUrl: u.profileImageUrl || '/images/ayyappa-icon.jpg',
+            createdAt: u.createdAt,
+            isSuspended: u.isSuspended,
+            status: u.isSuspended ? 'INACTIVE' : 'ACTIVE',
+            membershipRole: 'OWNER',
+            membershipStatus: u.dharmaKarthaStatus || 'PENDING',
+            temples: [],
+          });
+        }
+      }
+
+      if (!dbReachable) {
+        throw new Error('Database unreachable for Dharma Karthas');
+      }
+
+      const allRecords = Array.from(userMap.values()).sort((a, b) => Number(b.id) - Number(a.id));
       const paginated = allRecords.slice(skip, skip + take);
 
       return {
@@ -2516,7 +3399,7 @@ export class AdminController {
           }),
         },
       });
-    } catch {}
+    } catch { }
 
     return {
       success: true,
@@ -2555,7 +3438,7 @@ export class AdminController {
           }),
         },
       });
-    } catch {}
+    } catch { }
 
     return {
       success: true,
@@ -2587,7 +3470,7 @@ export class AdminController {
           }),
         },
       });
-    } catch {}
+    } catch { }
 
     return {
       success: true,
@@ -2670,8 +3553,8 @@ export class AdminController {
     const rawLogo = settingsMap['app_logo'];
     const resolvedLogo = rawLogo
       ? (rawLogo.startsWith('http://') || rawLogo.startsWith('https://') || rawLogo.startsWith('data:')
-          ? rawLogo
-          : `https://backendapis.saranamayyappa.in${rawLogo.startsWith('/') ? '' : '/'}${rawLogo}`)
+        ? rawLogo
+        : `https://backendapis.saranamayyappa.in${rawLogo.startsWith('/') ? '' : '/'}${rawLogo}`)
       : '/images/saranam-ayyappa-official-emblem.jpg';
 
     return {
@@ -2820,7 +3703,7 @@ export class AdminController {
           detailsJson: JSON.stringify(sanitizedBody)
         }
       });
-    } catch {}
+    } catch { }
 
     return {
       success: true,
@@ -2853,7 +3736,7 @@ export class AdminController {
         if (Array.isArray(parsed) && parsed.length > 0) {
           types = parsed;
         }
-      } catch {}
+      } catch { }
     }
 
     return {
@@ -2877,7 +3760,7 @@ export class AdminController {
     const setting = await this.prisma.appSetting.findUnique({ where: { key: 'temple_types' } });
     let types: any[] = [];
     if (setting && setting.value) {
-      try { types = JSON.parse(setting.value); } catch {}
+      try { types = JSON.parse(setting.value); } catch { }
     }
 
     if (types.some(t => t.id === typeId)) {
@@ -2912,7 +3795,7 @@ export class AdminController {
     const setting = await this.prisma.appSetting.findUnique({ where: { key: 'temple_types' } });
     let types: any[] = [];
     if (setting && setting.value) {
-      try { types = JSON.parse(setting.value); } catch {}
+      try { types = JSON.parse(setting.value); } catch { }
     }
 
     const index = types.findIndex(t => t.id === id);
@@ -2940,7 +3823,7 @@ export class AdminController {
     const setting = await this.prisma.appSetting.findUnique({ where: { key: 'temple_types' } });
     let types: any[] = [];
     if (setting && setting.value) {
-      try { types = JSON.parse(setting.value); } catch {}
+      try { types = JSON.parse(setting.value); } catch { }
     }
 
     const initialLength = types.length;
@@ -2987,6 +3870,179 @@ export class AdminController {
     };
   }
 
+  @Get('temples/discovery-audit')
+  async getTemplesDiscoveryAudit(
+    @Query('city') city?: string,
+    @Query('district') district?: string,
+    @Query('state') state?: string,
+    @Query('deity') deity?: string,
+    @Query('status') status?: string,
+    @Query('missingCoordinates') missingCoordinates?: string,
+    @Query('invalidCoordinates') invalidCoordinates?: string,
+    @Query('featuredOnly') featuredOnly?: string,
+    @Query('q') q?: string,
+  ) {
+    const where: any = {};
+    if (city) where.city = { contains: city.trim() };
+    if (district) where.district = { contains: district.trim() };
+    if (state) where.state = { contains: state.trim() };
+    if (deity) where.primaryDeity = { contains: deity.trim() };
+    if (status && status !== 'ALL') where.status = status;
+    if (featuredOnly === 'true') where.isFeatured = true;
+    if (q && q.trim()) {
+      where.OR = [
+        { name: { contains: q.trim() } },
+        { city: { contains: q.trim() } },
+        { primaryDeity: { contains: q.trim() } },
+      ];
+    }
+
+    const temples = await this.prisma.temple.findMany({
+      where,
+      include: {
+        _count: {
+          select: { timings: true, gallery: true, announcements: true, faqs: true, verificationDocs: true },
+        },
+      },
+      orderBy: [{ isFeatured: 'desc' }, { id: 'desc' }],
+      take: 200,
+    });
+
+    const enriched = temples
+      .map((t) => {
+        const lat = t.latitude !== null && t.latitude !== undefined ? Number(t.latitude) : null;
+        const lng = t.longitude !== null && t.longitude !== undefined ? Number(t.longitude) : null;
+        const hasMissingCoords = lat === null || lng === null;
+        const hasInvalidCoords =
+          !hasMissingCoords && (isNaN(lat!) || isNaN(lng!) || lat! < -90 || lat! > 90 || lng! < -180 || lng! > 180 || (lat === 0 && lng === 0));
+        return {
+          ...t,
+          latitude: lat,
+          longitude: lng,
+          completeness: {
+            hasCoordinates: !hasMissingCoords && !hasInvalidCoords,
+            hasInvalidCoordinates: hasInvalidCoords,
+            hasAddress: Boolean(t.address && t.address.trim()),
+            hasPrimaryDeity: Boolean(t.primaryDeity && t.primaryDeity.trim()),
+            hasImage: Boolean(t.heroImageUrl || t.gopuramImageUrl),
+            hasTimings: (t._count?.timings || 0) > 0,
+            hasVisitorInfo: Boolean(t.visitorInfoJson),
+          },
+        };
+      })
+      .filter((t) => {
+        if (missingCoordinates === 'true' && t.completeness.hasCoordinates) return false;
+        if (invalidCoordinates === 'true' && !t.completeness.hasInvalidCoordinates) return false;
+        return true;
+      });
+
+    return { success: true, total: enriched.length, temples: enriched };
+  }
+
+  @Post('temples/:id/discovery-update')
+  async updateTempleDiscoveryFields(
+    @CurrentAdmin() admin: AuthenticatedAdmin,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      latitude?: number | null;
+      longitude?: number | null;
+      coordinateVerified?: boolean;
+      isFeatured?: boolean;
+      templeType?: string;
+      status?: string;
+      verificationNotes?: string;
+    },
+  ) {
+    const templeId = parseInt(id, 10);
+    if (!templeId || isNaN(templeId)) {
+      throw new BadRequestException('Valid temple ID is required.');
+    }
+    if (body.latitude !== undefined && body.latitude !== null) {
+      if (isNaN(Number(body.latitude)) || Number(body.latitude) < -90 || Number(body.latitude) > 90) {
+        throw new BadRequestException('Latitude must be between -90 and 90.');
+      }
+    }
+    if (body.longitude !== undefined && body.longitude !== null) {
+      if (isNaN(Number(body.longitude)) || Number(body.longitude) < -180 || Number(body.longitude) > 180) {
+        throw new BadRequestException('Longitude must be between -180 and 180.');
+      }
+    }
+
+    const updated = await this.prisma.temple.update({
+      where: { id: templeId },
+      data: {
+        ...(body.latitude !== undefined ? { latitude: body.latitude } : {}),
+        ...(body.longitude !== undefined ? { longitude: body.longitude } : {}),
+        ...(body.coordinateVerified !== undefined ? { coordinateVerified: Boolean(body.coordinateVerified) } : {}),
+        ...(body.isFeatured !== undefined ? { isFeatured: Boolean(body.isFeatured) } : {}),
+        ...(body.templeType !== undefined ? { templeType: body.templeType } : {}),
+        ...(body.status !== undefined ? { status: body.status } : {}),
+        ...(body.verificationNotes !== undefined ? { verificationNotes: body.verificationNotes.slice(0, 500) } : {}),
+      },
+    });
+
+    try {
+      await this.prisma.adminAuditLog.create({
+        data: {
+          adminId: admin.id,
+          action: 'ADMIN_TEMPLE_DISCOVERY_UPDATE',
+          targetType: 'TEMPLE',
+          targetId: String(templeId),
+          detailsJson: JSON.stringify({ updatedBy: admin.email, changes: body }),
+        },
+      });
+    } catch { }
+
+    return { success: true, temple: updated };
+  }
+
+  @Get('temples/:id/documents')
+  async getTempleVerificationDocuments(@Param('id') id: string) {
+    const templeId = parseInt(id, 10);
+    const docs = await this.prisma.templeVerificationDocument.findMany({
+      where: { templeId },
+      include: { uploadedBy: { select: { id: true, fullName: true, phoneNumber: true, email: true } } },
+      orderBy: { createdAt: 'desc' },
+    });
+    return { success: true, documents: docs };
+  }
+
+  @Post('temples/:id/documents/:docId/review')
+  async reviewTempleDocument(
+    @CurrentAdmin() admin: AuthenticatedAdmin,
+    @Param('id') id: string,
+    @Param('docId') docId: string,
+    @Body() body: { status: 'APPROVED' | 'REJECTED' | 'MORE_INFO_REQUIRED'; reviewNotes?: string },
+  ) {
+    const allowed = new Set(['APPROVED', 'REJECTED', 'MORE_INFO_REQUIRED']);
+    const nextStatus = (body?.status || '').toUpperCase();
+    if (!allowed.has(nextStatus)) {
+      throw new BadRequestException('Invalid document review status.');
+    }
+    const updated = await this.prisma.templeVerificationDocument.update({
+      where: { id: parseInt(docId, 10) },
+      data: {
+        status: nextStatus,
+        reviewNotes: body?.reviewNotes?.slice(0, 500) || null,
+        reviewedBy: admin.email,
+        reviewedAt: new Date(),
+      },
+    });
+    try {
+      await this.prisma.adminAuditLog.create({
+        data: {
+          adminId: admin.id,
+          action: `TEMPLE_DOC_${nextStatus}`,
+          targetType: 'TEMPLE_DOCUMENT',
+          targetId: `${id}:${docId}`,
+          detailsJson: JSON.stringify({ reviewedBy: admin.email, reviewNotes: body?.reviewNotes || '' }),
+        },
+      });
+    } catch { }
+    return { success: true, document: updated };
+  }
+
   @Get('temples/:id')
   async getTempleById(@Param('id') id: string, @Query('lang') lang?: string) {
     const data = await this.templesService.getTempleById(id, lang);
@@ -3030,7 +4086,16 @@ export class AdminController {
   // =========================================================
 
   @Get('category-services')
-  async getCategoryServices() {
+  async getCategoryServices(
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('search') search?: string,
+    @Query('status') status?: string,
+    @Query('lang') lang?: string,
+  ) {
+    let allItems: any[] = [];
+    const targetLang = (lang || 'en').toLowerCase().trim();
+
     // 1. Query dedicated category_services table from MySQL DB
     try {
       if ((this.prisma as any).categoryService) {
@@ -3038,21 +4103,17 @@ export class AdminController {
           orderBy: { displayOrder: 'asc' }
         });
         if (items && items.length > 0) {
-          return {
-            success: true,
-            total: items.length,
-            data: items.map((item: any) => ({
-              id: item.serviceId,
-              serviceId: item.serviceId,
-              title: item.title,
-              sub: item.sub || '',
-              icon: item.icon,
-              url: item.url,
-              artwork: item.artwork || '',
-              displayOrder: item.displayOrder,
-              isActive: item.isActive ?? true
-            }))
-          };
+          allItems = items.map((item: any) => ({
+            id: item.serviceId,
+            serviceId: item.serviceId,
+            title: item.title,
+            sub: item.sub || '',
+            url: item.url,
+            artwork: item.artwork || item.image || (item.serviceId === 'darshan' ? '/images/categories/art-live-trans.png' : ''),
+            displayOrder: item.displayOrder,
+            status: item.status || (item.isActive !== false ? 'active' : 'inactive'),
+            isActive: item.status ? item.status === 'active' : (item.isActive ?? true)
+          }));
         }
       }
     } catch (err: any) {
@@ -3060,59 +4121,190 @@ export class AdminController {
     }
 
     // 2. Query dynamic app_settings for category_services in MySQL DB
-    try {
-      const setting = await this.prisma.appSetting.findUnique({ where: { key: 'category_services' } });
-      if (setting && setting.value) {
-        const parsed = JSON.parse(setting.value);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return {
-            success: true,
-            total: parsed.length,
-            data: parsed
-          };
+    if (allItems.length === 0) {
+      try {
+        const setting = await this.prisma.appSetting.findUnique({ where: { key: 'category_services' } });
+        if (setting && setting.value) {
+          const parsed = JSON.parse(setting.value);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            allItems = parsed.map((item: any) => ({
+              ...item,
+              status: item.status || (item.isActive !== false ? 'active' : 'inactive'),
+              isActive: item.status ? item.status === 'active' : (item.isActive ?? true)
+            }));
+          }
         }
+      } catch (err: any) {
+        console.warn('[Admin] app_settings query notice:', err?.message || err);
       }
-    } catch (err: any) {
-      console.warn('[Admin] app_settings query notice:', err?.message || err);
     }
 
     // 3. Fallback to Root Categories from content_categories table in DB
+    if (allItems.length === 0) {
+      try {
+        const rootCats = await this.prisma.contentCategory.findMany({
+          where: { parentId: null, isArchived: false },
+          orderBy: { displayOrder: 'asc' },
+          include: { translations: true }
+        });
+        if (rootCats && rootCats.length > 0) {
+          allItems = rootCats.map(cat => {
+            const trans = cat.translations?.[0];
+            return {
+              id: cat.slug,
+              serviceId: cat.slug,
+              title: trans?.title || cat.slug,
+              sub: trans?.description || '',
+              url: '/subcategories',
+              artwork: `/images/categories/art-${cat.slug}-trans.png`,
+              displayOrder: cat.displayOrder,
+              status: 'active',
+              isActive: true
+            };
+          });
+        }
+      } catch (err: any) {
+        console.warn('[Admin] content_categories fallback notice:', err?.message || err);
+      }
+    }
+
+    // Dynamic subcategories count directly from MySQL DB
     try {
       const rootCats = await this.prisma.contentCategory.findMany({
         where: { parentId: null, isArchived: false },
-        orderBy: { displayOrder: 'asc' },
-        include: { translations: true }
+        select: { id: true, slug: true, artwork: true, image: true }
       });
-      if (rootCats && rootCats.length > 0) {
-        const mapped = rootCats.map(cat => {
-          const trans = cat.translations?.[0];
-          return {
-            id: cat.slug,
-            serviceId: cat.slug,
-            title: trans?.title || cat.slug,
-            sub: trans?.description || '',
-            icon: 'Sparkles',
-            url: '/subcategories',
-            artwork: `/images/categories/art-${cat.slug}-trans.png`,
-            displayOrder: cat.displayOrder,
-            isActive: true
-          };
-        });
-        return {
-          success: true,
-          total: mapped.length,
-          data: mapped
-        };
+      const rootIdToSlug: Record<number, string> = {};
+      const rootArtworkMap: Record<string, string> = {};
+      for (const rc of rootCats) {
+        rootIdToSlug[rc.id] = rc.slug;
+        const art = (rc.artwork || rc.image || '').trim();
+        if (art) {
+          rootArtworkMap[rc.slug] = art;
+          if (rc.slug === 'pooja-vidhanam') rootArtworkMap['pooja'] = art;
+          if (rc.slug === 'divine-stotras') rootArtworkMap['stotras'] = art;
+          if (rc.slug === 'daily-slokas') rootArtworkMap['slokas'] = art;
+          if (rc.slug === 'bhajans-songs') {
+            rootArtworkMap['bhajans'] = art;
+            rootArtworkMap['songs'] = art;
+          }
+          if (rc.slug === 'temple-darshan') rootArtworkMap['darshan'] = art;
+          if (rc.slug === 'sacred-temples') rootArtworkMap['temples'] = art;
+          if (rc.slug === 'associated-sevas') {
+            rootArtworkMap['annadanam'] = art;
+            rootArtworkMap['sevas'] = art;
+          }
+        }
       }
-    } catch (err: any) {
-      console.warn('[Admin] content_categories fallback notice:', err?.message || err);
+
+      const allSubcats = await this.prisma.contentCategory.findMany({
+        where: { parentId: { not: null }, isArchived: false },
+        select: { id: true, slug: true, parentId: true }
+      });
+
+      const countsMap: Record<string, number> = {};
+      for (const item of allSubcats) {
+        const pid = Number(item.parentId);
+        const parentSlug = rootIdToSlug[pid];
+        if (parentSlug) {
+          countsMap[parentSlug] = (countsMap[parentSlug] || 0) + 1;
+        }
+      }
+
+      // Map alias keys so both short-slug and canonical slug match
+      countsMap['pooja'] = countsMap['pooja-vidhanam'] || countsMap['pooja'] || 0;
+      countsMap['pooja-vidhanam'] = countsMap['pooja-vidhanam'] || countsMap['pooja'] || 0;
+      countsMap['stotras'] = countsMap['divine-stotras'] || countsMap['stotras'] || 0;
+      countsMap['divine-stotras'] = countsMap['divine-stotras'] || countsMap['stotras'] || 0;
+      countsMap['slokas'] = countsMap['daily-slokas'] || countsMap['slokas'] || 0;
+      countsMap['daily-slokas'] = countsMap['daily-slokas'] || countsMap['slokas'] || 0;
+      countsMap['bhajans'] = countsMap['bhajans-songs'] || countsMap['bhajans'] || countsMap['songs'] || 0;
+      countsMap['songs'] = countsMap['bhajans'];
+      countsMap['bhajans-songs'] = countsMap['bhajans'];
+      countsMap['darshan'] = countsMap['temple-darshan'] || countsMap['darshan'] || 0;
+      countsMap['temple-darshan'] = countsMap['darshan'];
+      countsMap['live-streams'] = countsMap['darshan'];
+      countsMap['festivals'] = countsMap['festivals'] || 0;
+      countsMap['temples'] = countsMap['sacred-temples'] || countsMap['temples'] || 0;
+      countsMap['sacred-temples'] = countsMap['temples'];
+      countsMap['annadanam'] = countsMap['associated-sevas'] || countsMap['annadanam'] || 0;
+      countsMap['associated-sevas'] = countsMap['annadanam'];
+      countsMap['sevas'] = countsMap['annadanam'];
+      countsMap['donations'] = countsMap['annadanam'];
+
+      for (const s of allItems) {
+        const k = (s.serviceId || s.id || '').toLowerCase();
+        s.subcategoriesCount = countsMap[k] ?? 0;
+        // Apply custom uploaded artwork from content_categories table if available
+        if (rootArtworkMap[k]) {
+          s.artwork = rootArtworkMap[k];
+          s.image = rootArtworkMap[k];
+        }
+        // Fix missing art-darshan-trans.png filename to existing art-live-trans.png
+        if (s.artwork && s.artwork.includes('art-darshan-trans.png')) {
+          s.artwork = '/images/categories/art-live-trans.png';
+        }
+        if (!s.artwork) {
+          if (k === 'darshan' || k === 'temple-darshan') s.artwork = '/images/categories/art-live-trans.png';
+          else if (k === 'annadanam' || k === 'associated-sevas') s.artwork = '/images/categories/art-donations-trans.png';
+        }
+        s.image = s.artwork;
+      }
+    } catch (e) {
+      console.warn('[Admin] Failed to compute subcategoriesCount:', e);
     }
 
-    // Zero fallback / mock data: strictly return database result
+    // Server-side filtering: status ('all' | 'active' | 'coming_soon' | 'inactive')
+    let filtered = allItems;
+    if (status && status !== 'all') {
+      if (status === 'active') {
+        filtered = filtered.filter(item => (item.status === 'active' || (!item.status && item.isActive !== false)));
+      } else if (status === 'coming_soon') {
+        filtered = filtered.filter(item => item.status === 'coming_soon');
+      } else if (status === 'inactive') {
+        filtered = filtered.filter(item => (item.status === 'inactive' || (!item.status && item.isActive === false)));
+      }
+    }
+
+    // Server-side searching: search by title, sub, serviceId, url
+    if (search && search.trim() !== '') {
+      const q = search.trim().toLowerCase();
+      filtered = filtered.filter(item => {
+        const matchTitle = item.title?.toLowerCase().includes(q);
+        const matchSub = item.sub?.toLowerCase().includes(q);
+        const matchId = (item.serviceId || item.id)?.toLowerCase().includes(q);
+        const matchUrl = item.url?.toLowerCase().includes(q);
+        return matchTitle || matchSub || matchId || matchUrl;
+      });
+    }
+
+    const totalCount = filtered.length;
+
+    // Server-side pagination
+    const pageNum = page ? Math.max(1, parseInt(page, 10) || 1) : 1;
+    const limitNum = limit ? Math.max(1, parseInt(limit, 10) || 10) : (page ? 10 : (totalCount || 10));
+    const totalPages = Math.ceil(totalCount / limitNum) || 1;
+
+    let pagedData = filtered;
+    if (page || limit) {
+      const startIndex = (pageNum - 1) * limitNum;
+      pagedData = filtered.slice(startIndex, startIndex + limitNum);
+    }
+
+    pagedData.forEach(item => {
+      delete item.icon;
+    });
+
     return {
       success: true,
-      total: 0,
-      data: []
+      total: totalCount,
+      data: pagedData,
+      meta: {
+        page: pageNum,
+        limit: limitNum,
+        totalRecords: totalCount,
+        totalPages: totalPages
+      }
     };
   }
 
@@ -3123,6 +4315,7 @@ export class AdminController {
     if (!service) {
       return { success: false, statusCode: 404, message: 'Devotional service not found.' };
     }
+    delete service.icon;
     return { success: true, data: service };
   }
 
@@ -3137,7 +4330,7 @@ export class AdminController {
     const setting = await this.prisma.appSetting.findUnique({ where: { key: 'category_services' } });
     let services: any[] = [];
     if (setting && setting.value) {
-      try { services = JSON.parse(setting.value); } catch {}
+      try { services = JSON.parse(setting.value); } catch { }
     } else {
       services = (await this.getCategoryServices()).data;
     }
@@ -3151,17 +4344,19 @@ export class AdminController {
       finalArtwork = this.saveBase64Image(finalArtwork, 'service');
     }
 
-    const newService = {
+    const statusVal = body.status || (body.isActive !== false ? 'active' : 'inactive');
+    const newService: any = {
       id: serviceId,
       serviceId: serviceId,
       title: body.title.trim(),
       sub: body.sub?.trim() || '',
-      icon: body.icon?.trim() || 'Sparkles',
       url: body.url?.trim() || `/${serviceId}`,
       artwork: finalArtwork,
       displayOrder: parseInt(body.displayOrder, 10) || (services.length + 1),
-      isActive: body.isActive !== undefined ? Boolean(body.isActive) : true
+      status: statusVal,
+      isActive: statusVal === 'active'
     };
+    delete newService.icon;
     services.push(newService);
 
     await this.prisma.appSetting.upsert({
@@ -3184,7 +4379,7 @@ export class AdminController {
     const setting = await this.prisma.appSetting.findUnique({ where: { key: 'category_services' } });
     let services: any[] = [];
     if (setting && setting.value) {
-      try { services = JSON.parse(setting.value); } catch {}
+      try { services = JSON.parse(setting.value); } catch { }
     } else {
       services = (await this.getCategoryServices()).data;
     }
@@ -3196,8 +4391,8 @@ export class AdminController {
 
     if (body.title) services[index].title = body.title.trim();
     if (body.sub !== undefined) services[index].sub = body.sub.trim();
-    if (body.icon) services[index].icon = body.icon.trim();
     if (body.url) services[index].url = body.url.trim();
+    delete services[index].icon;
     if (body.artwork !== undefined) {
       let finalArt = body.artwork.trim();
       if (finalArt.startsWith('data:image/')) {
@@ -3206,12 +4401,48 @@ export class AdminController {
       services[index].artwork = finalArt;
     }
     if (body.displayOrder !== undefined) services[index].displayOrder = parseInt(body.displayOrder, 10);
-    if (body.isActive !== undefined) services[index].isActive = Boolean(body.isActive);
+    if (body.status !== undefined) {
+      services[index].status = body.status;
+      services[index].isActive = body.status === 'active';
+    } else if (body.isActive !== undefined) {
+      services[index].isActive = Boolean(body.isActive);
+      services[index].status = body.isActive ? 'active' : 'inactive';
+    }
 
     await this.prisma.appSetting.update({
       where: { key: 'category_services' },
       data: { value: JSON.stringify(services) }
     });
+
+    // Also sync dedicated category_services table in MySQL
+    try {
+      if ((this.prisma as any).categoryService) {
+        await (this.prisma as any).categoryService.updateMany({
+          where: { serviceId: id },
+          data: {
+            title: body.title ? body.title.trim() : undefined,
+            sub: body.sub !== undefined ? body.sub.trim() : undefined,
+            url: body.url ? body.url.trim() : undefined,
+            artwork: services[index].artwork,
+            image: services[index].artwork,
+            displayOrder: services[index].displayOrder,
+            isActive: services[index].isActive
+          }
+        });
+      }
+    } catch { }
+
+    // Also sync content_categories table in MySQL
+    try {
+      const aliasSlugs = [id, id === 'darshan' ? 'temple-darshan' : id === 'pooja' ? 'pooja-vidhanam' : id === 'stotras' ? 'divine-stotras' : id === 'slokas' ? 'daily-slokas' : id === 'bhajans' ? 'bhajans-songs' : id === 'temples' ? 'sacred-temples' : id === 'annadanam' ? 'associated-sevas' : id];
+      await this.prisma.contentCategory.updateMany({
+        where: { slug: { in: aliasSlugs } },
+        data: {
+          artwork: services[index].artwork,
+          image: services[index].artwork
+        }
+      });
+    } catch { }
 
     return {
       success: true,
@@ -3230,7 +4461,7 @@ export class AdminController {
     const setting = await this.prisma.appSetting.findUnique({ where: { key: 'category_services' } });
     let services: any[] = [];
     if (setting && setting.value) {
-      try { services = JSON.parse(setting.value); } catch {}
+      try { services = JSON.parse(setting.value); } catch { }
     } else {
       services = (await this.getCategoryServices()).data;
     }
@@ -3241,6 +4472,26 @@ export class AdminController {
         where: { key: 'category_services' },
         data: { value: JSON.stringify(services) }
       });
+
+      // Also sync dedicated category_services table in MySQL
+      try {
+        if ((this.prisma as any).categoryService) {
+          await (this.prisma as any).categoryService.updateMany({
+            where: { serviceId: id },
+            data: { artwork: finalUrl, image: finalUrl }
+          });
+        }
+      } catch { }
+
+      // Also sync content_categories table in MySQL
+      try {
+        const aliasSlugs = [id, id === 'darshan' ? 'temple-darshan' : id === 'pooja' ? 'pooja-vidhanam' : id === 'stotras' ? 'divine-stotras' : id === 'slokas' ? 'daily-slokas' : id === 'bhajans' ? 'bhajans-songs' : id === 'temples' ? 'sacred-temples' : id === 'annadanam' ? 'associated-sevas' : id];
+        await this.prisma.contentCategory.updateMany({
+          where: { slug: { in: aliasSlugs } },
+          data: { artwork: finalUrl, image: finalUrl }
+        });
+      } catch { }
+
       return { success: true, artwork: finalUrl, service: services[idx] };
     }
     return { success: false, message: 'Devotional service not found' };
@@ -3251,7 +4502,7 @@ export class AdminController {
     const setting = await this.prisma.appSetting.findUnique({ where: { key: 'category_services' } });
     let services: any[] = [];
     if (setting && setting.value) {
-      try { services = JSON.parse(setting.value); } catch {}
+      try { services = JSON.parse(setting.value); } catch { }
     } else {
       services = (await this.getCategoryServices()).data;
     }
@@ -3274,7 +4525,7 @@ export class AdminController {
         where: { slug: id, parentId: null },
         data: { isArchived: true }
       });
-    } catch (_) {}
+    } catch (_) { }
 
     return {
       success: true,
@@ -3286,9 +4537,149 @@ export class AdminController {
   // GODS & GODDESSES (DEITIES) MANAGEMENT (CRUD for Admin Console)
   // =========================================================
 
-  @Get('deities')
-  async getDeities(@Query('lang') lang?: string) {
+  private deityTypeColumnEnsured = false;
+  private deityServicesTableEnsured = false;
+
+  private async ensureDeityTypeColumn() {
+    if (this.deityTypeColumnEnsured) return;
+    try {
+      await this.prisma.$executeRawUnsafe(
+        'ALTER TABLE `deities` ADD COLUMN `deity_type` VARCHAR(80) NULL',
+      );
+    } catch (_) {
+      // Column already exists or table handled elsewhere
+    }
+    this.deityTypeColumnEnsured = true;
+  }
+
+  private async ensureDeityServicesTable() {
+    if (this.deityServicesTableEnsured) return;
+    try {
+      await this.prisma.$executeRawUnsafe(
+        'CREATE TABLE IF NOT EXISTS `deity_devotional_services` (' +
+        '`id` INT NOT NULL AUTO_INCREMENT, ' +
+        '`deity_id` INT NOT NULL, ' +
+        '`service_id` VARCHAR(120) NOT NULL, ' +
+        '`created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, ' +
+        'PRIMARY KEY (`id`), ' +
+        'UNIQUE KEY `uniq_deity_service` (`deity_id`, `service_id`), ' +
+        'KEY `idx_dds_service_id` (`service_id`)' +
+        ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci',
+      );
+    } catch (_) { }
+    this.deityServicesTableEnsured = true;
+  }
+
+  private async getDeityServicesMap(): Promise<Record<number, string[]>> {
+    const map: Record<number, string[]> = {};
+    try {
+      await this.ensureDeityServicesTable();
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        'SELECT `deity_id`, `service_id` FROM `deity_devotional_services` ORDER BY `id` ASC',
+      );
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          const dId = Number(r.deity_id);
+          const sId = String(r.service_id || '').trim();
+          if (!dId || !sId) continue;
+          if (!map[dId]) map[dId] = [];
+          if (!map[dId].includes(sId)) map[dId].push(sId);
+        }
+      }
+    } catch (_) { }
+    return map;
+  }
+
+  private async saveDeityServices(deityId: number, serviceIds: any): Promise<string[]> {
+    const normalized = Array.isArray(serviceIds)
+      ? Array.from(
+        new Set(
+          serviceIds
+            .map((s) => String(s || '').trim().toLowerCase())
+            .filter(Boolean),
+        ),
+      )
+      : [];
+    try {
+      await this.ensureDeityServicesTable();
+      await this.prisma.$executeRawUnsafe(
+        'DELETE FROM `deity_devotional_services` WHERE `deity_id` = ?',
+        deityId,
+      );
+      for (const sId of normalized) {
+        await this.prisma.$executeRawUnsafe(
+          'INSERT IGNORE INTO `deity_devotional_services` (`deity_id`, `service_id`) VALUES (?, ?)',
+          deityId,
+          sId,
+        );
+      }
+    } catch (err) {
+      console.warn('[Admin] saveDeityServices error:', err);
+    }
+    return normalized;
+  }
+
+  @Get('deities/:id')
+  async getDeityById(@Param('id') id: string, @Query('lang') lang?: string) {
     const targetLang = (lang || '').toLowerCase().trim();
+    try {
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        'SELECT * FROM `deities` WHERE (`slug` = ? OR `id` = ?) LIMIT 1',
+        id,
+        id,
+      );
+      if (Array.isArray(rows) && rows.length > 0) {
+        const d = rows[0];
+        const servicesMap = await this.getDeityServicesMap();
+        let localizedName = d.name;
+        if (targetLang === 'te' && d.telugu_name) localizedName = d.telugu_name;
+        else if (targetLang === 'ta' && d.tamil_name) localizedName = d.tamil_name;
+        else if (targetLang === 'kn' && d.kannada_name) localizedName = d.kannada_name;
+        else if (targetLang === 'hi' && d.hindi_name) localizedName = d.hindi_name;
+
+        return {
+          success: true,
+          data: {
+            id: d.slug || String(d.id),
+            rawId: d.id,
+            slug: d.slug || String(d.id),
+            name: localizedName,
+            englishName: d.name,
+            teluguName: d.telugu_name || '',
+            tamilName: d.tamil_name || '',
+            kannadaName: d.kannada_name || '',
+            hindiName: d.hindi_name || '',
+            description: d.description || '',
+            category: d.category || '',
+            deityType: d.deity_type || '',
+            devotionalServices: servicesMap[Number(d.id)] || [],
+            linkedCategoryIds: servicesMap[Number(d.id)] || [],
+            imageUrl: d.image_url || '',
+            isFeatured: Boolean(d.is_featured),
+            displayOrder: d.order_index ?? 0,
+            isActive: Boolean(d.is_active),
+          },
+        };
+      }
+    } catch (err) {
+      console.warn('[Admin] getDeityById error:', err);
+    }
+    return { success: false, data: null };
+  }
+
+  @Get('deities')
+  async getDeities(
+    @Query('lang') lang?: string,
+    @Query('search') search?: string,
+    @Query('category') category?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const targetLang = (lang || '').toLowerCase().trim();
+    const searchQ = (search || '').toLowerCase().trim();
+    const catFilter = (category || '').trim();
+    const pageNum = Math.max(1, parseInt(page || '1', 10) || 1);
+    const limitNum = Math.max(1, parseInt(limit || '0', 10) || 0);
 
     // 1. Dedicated MySQL `deities` table
     try {
@@ -3296,7 +4687,23 @@ export class AdminController {
         'SELECT * FROM `deities` WHERE `is_active` = 1 ORDER BY `order_index` ASC, `id` ASC'
       );
       if (Array.isArray(dbDeities) && dbDeities.length > 0) {
-        const mapped = dbDeities.map((d: any) => {
+        const servicesMap = await this.getDeityServicesMap();
+        const categories = Array.from(
+          new Set(
+            dbDeities
+              .map((d: any) => (d.category || '').trim())
+              .filter((c: string) => Boolean(c)),
+          ),
+        );
+        const deityTypes = Array.from(
+          new Set(
+            dbDeities
+              .map((d: any) => (d.deity_type || '').trim())
+              .filter((t: string) => Boolean(t)),
+          ),
+        );
+
+        let mapped = dbDeities.map((d: any) => {
           let localizedName = d.name;
           if (targetLang === 'te' && d.telugu_name) localizedName = d.telugu_name;
           else if (targetLang === 'ta' && d.tamil_name) localizedName = d.tamil_name;
@@ -3313,7 +4720,10 @@ export class AdminController {
             kannadaName: d.kannada_name || '',
             hindiName: d.hindi_name || '',
             description: d.description || '',
-            category: d.category || 'popular',
+            category: d.category || '',
+            deityType: d.deity_type || '',
+            devotionalServices: servicesMap[Number(d.id)] || [],
+            linkedCategoryIds: servicesMap[Number(d.id)] || [],
             imageUrl: d.image_url || '',
             image: d.image_url || '',
             isFeatured: Boolean(d.is_featured),
@@ -3321,10 +4731,35 @@ export class AdminController {
             isActive: Boolean(d.is_active),
           };
         });
+
+        if (catFilter && catFilter !== 'ALL') {
+          mapped = mapped.filter((d) => (d.category || '').toLowerCase() === catFilter.toLowerCase());
+          mapped = mapped.filter((d: any) => (d.category || '').toLowerCase() === catFilter.toLowerCase());
+        }
+        if (searchQ) {
+          mapped = mapped.filter((d) =>
+            (d.name || '').toLowerCase().includes(searchQ) ||
+            (d.englishName || '').toLowerCase().includes(searchQ) ||
+            (d.description || '').toLowerCase().includes(searchQ) ||
+            (d.slug || '').toLowerCase().includes(searchQ)
+          );
+        }
+
+        const total = mapped.length;
+        const totalPages = limitNum > 0 ? Math.max(1, Math.ceil(total / limitNum)) : 1;
+        const paginated = limitNum > 0
+          ? mapped.slice((pageNum - 1) * limitNum, pageNum * limitNum)
+          : mapped;
+
         return {
           success: true,
-          total: mapped.length,
-          data: mapped,
+          total,
+          page: pageNum,
+          limit: limitNum || total,
+          totalPages,
+          categories,
+          deityTypes,
+          data: paginated,
         };
       }
     } catch (err) {
@@ -3360,7 +4795,7 @@ export class AdminController {
           };
         }
       }
-    } catch {}
+    } catch { }
 
     // Strictly return empty list - ZERO mock/fallback
     return {
@@ -3376,6 +4811,69 @@ export class AdminController {
       return { success: false, statusCode: 400, message: 'Deity name is required.' };
     }
 
+    const slug = (body.slug || body.id || body.name)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+
+    let finalImageUrl = body.imageUrl?.trim() || '';
+    if (finalImageUrl.startsWith('data:image/')) {
+      finalImageUrl = this.saveBase64Image(finalImageUrl, 'deity');
+    }
+
+    const categoryVal = (body.category || '').trim();
+    const deityTypeVal = (body.deityType || '').trim();
+    const orderIdx = parseInt(body.displayOrder, 10) || 1;
+    const isActiveVal = body.isActive !== undefined ? (body.isActive ? 1 : 0) : 1;
+
+    try {
+      await this.ensureDeityTypeColumn();
+      await this.prisma.$executeRawUnsafe(
+        'INSERT INTO `deities` (`slug`, `name`, `telugu_name`, `tamil_name`, `kannada_name`, `hindi_name`, `description`, `category`, `deity_type`, `image_url`, `order_index`, `is_active`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        slug,
+        body.englishName?.trim() || body.name.trim(),
+        body.teluguName?.trim() || '',
+        body.tamilName?.trim() || '',
+        body.kannadaName?.trim() || '',
+        body.hindiName?.trim() || '',
+        body.description?.trim() || '',
+        categoryVal,
+        '',
+        deityTypeVal,
+        finalImageUrl,
+        orderIdx,
+        isActiveVal,
+      );
+      const insertedRows: any[] = await this.prisma.$queryRawUnsafe(
+        'SELECT `id` FROM `deities` WHERE `slug` = ? LIMIT 1',
+        slug,
+      );
+      const insertedId = insertedRows?.[0]?.id ? Number(insertedRows[0].id) : 0;
+      const savedServices = insertedId
+        ? await this.saveDeityServices(insertedId, body.devotionalServices ?? body.linkedCategoryIds)
+        : [];
+      return {
+        success: true,
+        message: 'Deity created successfully.',
+        data: {
+          id: slug,
+          slug,
+          name: body.name.trim(),
+          category: categoryVal,
+          deityType: deityTypeVal,
+          devotionalServices: savedServices,
+          linkedCategoryIds: savedServices,
+          description: body.description?.trim() || '',
+          imageUrl: finalImageUrl,
+          displayOrder: orderIdx,
+          isActive: Boolean(isActiveVal),
+        },
+      };
+    } catch (dbErr) {
+      console.warn('[Admin] createDeity direct table insert fallback:', dbErr);
+    }
+
     const deityId = (body.id || 'DEITY_' + body.name)
       .trim()
       .toUpperCase()
@@ -3385,23 +4883,18 @@ export class AdminController {
     const setting = await this.prisma.appSetting.findUnique({ where: { key: 'deities' } });
     let deities: any[] = [];
     if (setting && setting.value) {
-      try { deities = JSON.parse(setting.value); } catch {}
+      try { deities = JSON.parse(setting.value); } catch { }
     }
 
     if (deities.some(d => d.id === deityId)) {
       return { success: false, statusCode: 409, message: `Deity with ID "${deityId}" already exists.` };
     }
 
-    let finalImageUrl = body.imageUrl?.trim() || '/images/pooja-altar.jpg';
-    if (finalImageUrl.startsWith('data:image/')) {
-      finalImageUrl = this.saveBase64Image(finalImageUrl, 'deity');
-    }
-
     const newDeity = {
       id: deityId,
       name: body.name.trim(),
       alternateName: body.alternateName?.trim() || '',
-      category: body.category || 'God',
+      category: categoryVal,
       vahana: body.vahana?.trim() || '',
       moolaMantra: body.moolaMantra?.trim() || '',
       primaryTemple: body.primaryTemple?.trim() || '',
@@ -3431,10 +4924,77 @@ export class AdminController {
     @Param('id') id: string,
     @Body() body: any
   ) {
+    try {
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        'SELECT * FROM `deities` WHERE (`slug` = ? OR `id` = ?) LIMIT 1',
+        id,
+        id,
+      );
+      if (Array.isArray(rows) && rows.length > 0) {
+        const existing = rows[0];
+        let finalImg = body.imageUrl !== undefined ? body.imageUrl.trim() : existing.image_url;
+        if (finalImg && finalImg.startsWith('data:image/')) {
+          finalImg = this.saveBase64Image(finalImg, 'deity');
+        }
+        const nextName = body.englishName?.trim() || body.name?.trim() || existing.name;
+        const nextCategory = body.category !== undefined ? String(body.category).trim() : existing.category;
+        const nextDeityType = body.deityType !== undefined ? String(body.deityType).trim() : (existing.deity_type || '');
+        const nextDesc = body.description !== undefined ? body.description.trim() : existing.description;
+        const nextOrder = body.displayOrder !== undefined ? parseInt(body.displayOrder, 10) : existing.order_index;
+        const nextActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
+
+        await this.ensureDeityTypeColumn();
+        await this.prisma.$executeRawUnsafe(
+          'UPDATE `deities` SET `name` = ?, `telugu_name` = ?, `tamil_name` = ?, `kannada_name` = ?, `hindi_name` = ?, `category` = ?, `deity_type` = ?, `description` = ?, `image_url` = ?, `order_index` = ?, `is_active` = ? WHERE `id` = ?',
+          nextName,
+          body.teluguName !== undefined ? body.teluguName.trim() : (existing.telugu_name || ''),
+          body.tamilName !== undefined ? body.tamilName.trim() : (existing.tamil_name || ''),
+          body.kannadaName !== undefined ? body.kannadaName.trim() : (existing.kannada_name || ''),
+          body.hindiName !== undefined ? body.hindiName.trim() : (existing.hindi_name || ''),
+          nextCategory,
+          nextDeityType,
+          nextDesc,
+          finalImg,
+          nextOrder,
+          nextActive,
+          existing.id,
+        );
+
+        let savedServices: string[] | undefined;
+        const incomingServices = body.devotionalServices ?? body.linkedCategoryIds;
+        if (Array.isArray(incomingServices)) {
+          savedServices = await this.saveDeityServices(Number(existing.id), incomingServices);
+        } else {
+          const servicesMap = await this.getDeityServicesMap();
+          savedServices = servicesMap[Number(existing.id)] || [];
+        }
+
+        return {
+          success: true,
+          message: 'Deity updated successfully.',
+          data: {
+            id: existing.slug || String(existing.id),
+            slug: existing.slug || String(existing.id),
+            name: nextName,
+            category: nextCategory,
+            deityType: nextDeityType,
+            devotionalServices: savedServices,
+            linkedCategoryIds: savedServices,
+            description: nextDesc,
+            imageUrl: finalImg,
+            displayOrder: nextOrder,
+            isActive: Boolean(nextActive),
+          },
+        };
+      }
+    } catch (dbErr) {
+      console.warn('[Admin] updateDeity direct table fallback:', dbErr);
+    }
+
     const setting = await this.prisma.appSetting.findUnique({ where: { key: 'deities' } });
     let deities: any[] = [];
     if (setting && setting.value) {
-      try { deities = JSON.parse(setting.value); } catch {}
+      try { deities = JSON.parse(setting.value); } catch { }
     }
 
     const index = deities.findIndex(d => d.id === id);
@@ -3474,10 +5034,26 @@ export class AdminController {
 
   @Delete('deities/:id')
   async deleteDeity(@Param('id') id: string) {
+    try {
+      const affected = await this.prisma.$executeRawUnsafe(
+        'DELETE FROM `deities` WHERE `slug` = ? OR `id` = ?',
+        id,
+        id,
+      );
+      if (affected > 0) {
+        return {
+          success: true,
+          message: 'Deity deleted successfully.',
+        };
+      }
+    } catch (dbErr) {
+      console.warn('[Admin] deleteDeity direct table fallback:', dbErr);
+    }
+
     const setting = await this.prisma.appSetting.findUnique({ where: { key: 'deities' } });
     let deities: any[] = [];
     if (setting && setting.value) {
-      try { deities = JSON.parse(setting.value); } catch {}
+      try { deities = JSON.parse(setting.value); } catch { }
     }
 
     const initialLength = deities.length;
@@ -3712,8 +5288,8 @@ export class AdminController {
     const rawLogo = setting?.value;
     const logoUrl = rawLogo
       ? (rawLogo.startsWith('http://') || rawLogo.startsWith('https://') || rawLogo.startsWith('data:')
-          ? rawLogo
-          : `https://backendapis.saranamayyappa.in${rawLogo.startsWith('/') ? '' : '/'}${rawLogo}`)
+        ? rawLogo
+        : `https://backendapis.saranamayyappa.in${rawLogo.startsWith('/') ? '' : '/'}${rawLogo}`)
       : '/images/saranam-ayyappa-official-emblem.jpg';
 
     return {
@@ -3748,7 +5324,7 @@ export class AdminController {
           detailsJson: JSON.stringify({ logoUrl: finalLogoUrl.startsWith('data:') ? 'base64_image_data' : finalLogoUrl })
         }
       });
-    } catch {}
+    } catch { }
 
     return { success: true, logoUrl: updated.value };
   }
@@ -4082,5 +5658,253 @@ export class AdminController {
       savedCount,
       message: `Successfully saved ${savedCount} localized records into MariaDB!`,
     };
+  }
+
+  // =========================================================================
+  // LATEST UPDATES & FLASH NOTIFICATION BROADCAST SYSTEM
+  // =========================================================================
+  private async ensureLatestUpdatesTable() {
+    try {
+      await this.prisma.$queryRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS \`latest_updates\` (
+          \`id\` INT NOT NULL AUTO_INCREMENT,
+          \`title\` VARCHAR(200) NOT NULL,
+          \`message\` TEXT NOT NULL,
+          \`category\` VARCHAR(50) NOT NULL DEFAULT 'general',
+          \`target_audience\` VARCHAR(40) NOT NULL DEFAULT 'ALL',
+          \`delivery_channel\` VARCHAR(40) NOT NULL DEFAULT 'BOTH',
+          \`is_flash\` TINYINT(1) NOT NULL DEFAULT 1,
+          \`deep_link_screen\` VARCHAR(100) NULL,
+          \`deep_link_title\` VARCHAR(150) NULL,
+          \`deep_link_url\` VARCHAR(300) NULL,
+          \`sent_count\` INT NOT NULL DEFAULT 0,
+          \`skipped_opt_out_count\` INT NOT NULL DEFAULT 0,
+          \`sent_by_name\` VARCHAR(120) NULL,
+          \`is_active\` TINYINT(1) NOT NULL DEFAULT 1,
+          \`expires_at\` DATETIME NULL,
+          \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (\`id\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+    } catch { }
+  }
+
+  @Get('latest-updates')
+  async getLatestUpdatesHistory(@Query() query: any) {
+    await this.ensureLatestUpdatesTable();
+    const page = Math.max(1, parseInt(query.page || '1', 10));
+    const limit = Math.min(100, Math.max(1, parseInt(query.limit || '20', 10)));
+    const offset = (page - 1) * limit;
+    const search = (query.search || '').trim();
+    const audience = (query.audience || 'ALL_FILTER').trim();
+    const channel = (query.channel || 'ALL_FILTER').trim();
+
+    const conditions: string[] = ['1=1'];
+    const params: any[] = [];
+
+    if (search) {
+      conditions.push('(title LIKE ? OR message LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`);
+    }
+    if (audience && audience !== 'ALL_FILTER') {
+      conditions.push('target_audience = ?');
+      params.push(audience);
+    }
+    if (channel && channel !== 'ALL_FILTER') {
+      conditions.push('delivery_channel = ?');
+      params.push(channel);
+    }
+
+    const whereSql = conditions.join(' AND ');
+    const countRows: any[] = await this.prisma.$queryRawUnsafe(
+      `SELECT COUNT(*) AS cnt FROM \`latest_updates\` WHERE ${whereSql}`,
+      ...params,
+    );
+    const total = Number(countRows?.[0]?.cnt || 0);
+
+    const rows: any[] = await this.prisma.$queryRawUnsafe(
+      `SELECT id, title, message, category, target_audience, delivery_channel, is_flash,
+              deep_link_screen, deep_link_title, deep_link_url, sent_count,
+              skipped_opt_out_count, sent_by_name, is_active, expires_at, created_at
+       FROM \`latest_updates\`
+       WHERE ${whereSql}
+       ORDER BY created_at DESC, id DESC
+       LIMIT ? OFFSET ?`,
+      ...params,
+      limit,
+      offset,
+    );
+
+    const [optedInCount, optedOutCount, activeFlashRows] = await Promise.all([
+      this.prisma.appUser.count({ where: { isDeleted: false, isSuspended: false, devotionalUpdatesEnabled: true } }),
+      this.prisma.appUser.count({ where: { isDeleted: false, isSuspended: false, devotionalUpdatesEnabled: false } }),
+      this.prisma.$queryRawUnsafe(`SELECT COUNT(*) AS cnt FROM \`latest_updates\` WHERE is_active = 1 AND is_flash = 1`) as Promise<any[]>,
+    ]);
+
+    return {
+      success: true,
+      data: (rows || []).map((r: any) => ({
+        id: Number(r.id),
+        title: r.title,
+        message: r.message,
+        category: r.category,
+        targetAudience: r.target_audience,
+        deliveryChannel: r.delivery_channel,
+        isFlash: Boolean(r.is_flash),
+        deepLinkScreen: r.deep_link_screen || '',
+        deepLinkTitle: r.deep_link_title || '',
+        deepLinkUrl: r.deep_link_url || '',
+        sentCount: Number(r.sent_count || 0),
+        skippedOptOutCount: Number(r.skipped_opt_out_count || 0),
+        sentByName: r.sent_by_name || 'Master Admin',
+        isActive: Boolean(r.is_active),
+        expiresAt: r.expires_at,
+        createdAt: r.created_at,
+      })),
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
+      stats: {
+        totalBroadcasts: total,
+        optedInUsers: optedInCount,
+        optedOutUsers: optedOutCount,
+        activeFlashCount: Number(activeFlashRows?.[0]?.cnt || 0),
+      },
+    };
+  }
+
+  @Post('latest-updates')
+  async createAndBroadcastLatestUpdate(@Body() body: any) {
+    await this.ensureLatestUpdatesTable();
+    const title = String(body.title || '').trim();
+    const message = String(body.message || '').trim();
+    const category = String(body.category || 'general').trim() || 'general';
+    const targetAudience = ['ALL', 'CUSTOMERS', 'DHARMA_KARTHAS'].includes(body.targetAudience)
+      ? body.targetAudience
+      : 'ALL';
+    const deliveryChannel = ['BOTH', 'IN_APP', 'FLASH'].includes(body.deliveryChannel)
+      ? body.deliveryChannel
+      : 'BOTH';
+    const isFlash = deliveryChannel === 'FLASH' || deliveryChannel === 'BOTH' ? 1 : 0;
+    const sendInApp = deliveryChannel === 'IN_APP' || deliveryChannel === 'BOTH';
+    const deepLinkScreen = body.deepLinkScreen ? String(body.deepLinkScreen).trim() : null;
+    const deepLinkTitle = body.deepLinkTitle ? String(body.deepLinkTitle).trim() : null;
+    const deepLinkUrl = body.deepLinkUrl ? String(body.deepLinkUrl).trim() : null;
+    const sentByName = body.sentByName ? String(body.sentByName).trim() : 'Master Admin';
+    const expiresAt = body.expiresAt ? new Date(body.expiresAt) : null;
+
+    if (!title || !message) {
+      throw new BadRequestException('Title and message are required.');
+    }
+
+    const allActiveUsers = await this.prisma.appUser.findMany({
+      where: { isDeleted: false, isSuspended: false },
+      select: {
+        id: true,
+        addressLine: true,
+        devotionalUpdatesEnabled: true,
+        _count: { select: { templeMemberships: true } },
+      },
+    });
+
+    const matchingUsers = allActiveUsers.filter((u: any) => {
+      const isDk = Boolean(u.addressLine?.startsWith('DK_META:')) || (u._count?.templeMemberships || 0) > 0;
+      if (targetAudience === 'DHARMA_KARTHAS') return isDk;
+      if (targetAudience === 'CUSTOMERS') return !isDk;
+      return true;
+    });
+
+    const optedInUsers = matchingUsers.filter((u: any) => u.devotionalUpdatesEnabled !== false);
+    const skippedOptOutCount = matchingUsers.length - optedInUsers.length;
+    const sentCount = optedInUsers.length;
+
+    const linkPayload = deepLinkUrl || (deepLinkScreen ? `app://${deepLinkScreen}` : null);
+
+    if (sendInApp && optedInUsers.length > 0) {
+      const customerBatch: any[] = [];
+      const ownerBatch: any[] = [];
+
+      for (const u of optedInUsers) {
+        const isDk = Boolean(u.addressLine?.startsWith('DK_META:')) || (u._count?.templeMemberships || 0) > 0;
+        if (isDk && (targetAudience === 'DHARMA_KARTHAS' || targetAudience === 'ALL')) {
+          ownerBatch.push({
+            userId: u.id,
+            title,
+            message,
+            type: category.toUpperCase(),
+            linkUrl: linkPayload,
+            isRead: false,
+          });
+        }
+        if (!isDk || targetAudience === 'CUSTOMERS') {
+          customerBatch.push({
+            userId: u.id,
+            title,
+            message,
+            category,
+            linkUrl: linkPayload,
+            isRead: false,
+          });
+        }
+      }
+
+      if (customerBatch.length > 0) {
+        await (this.prisma as any).customerNotification.createMany({ data: customerBatch });
+      }
+      if (ownerBatch.length > 0) {
+        await (this.prisma as any).ownerNotification.createMany({ data: ownerBatch });
+      }
+    }
+
+    await this.prisma.$executeRawUnsafe(
+      `INSERT INTO \`latest_updates\`
+        (title, message, category, target_audience, delivery_channel, is_flash,
+         deep_link_screen, deep_link_title, deep_link_url, sent_count, skipped_opt_out_count, sent_by_name, is_active, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      title,
+      message,
+      category,
+      targetAudience,
+      deliveryChannel,
+      isFlash,
+      deepLinkScreen,
+      deepLinkTitle,
+      deepLinkUrl || linkPayload,
+      sentCount,
+      skippedOptOutCount,
+      sentByName,
+      expiresAt,
+    );
+
+    return {
+      success: true,
+      message: `Broadcast sent to ${sentCount} opted-in users (${skippedOptOutCount} opted-out users skipped).`,
+      sentCount,
+      skippedOptOutCount,
+    };
+  }
+
+  @Patch('latest-updates/:id/toggle')
+  async toggleLatestUpdateActive(@Param('id') id: string) {
+    await this.ensureLatestUpdatesTable();
+    const numId = parseInt(id, 10);
+    if (!numId) throw new BadRequestException('Invalid ID');
+    await this.prisma.$executeRawUnsafe(
+      `UPDATE \`latest_updates\` SET is_active = IF(is_active = 1, 0, 1) WHERE id = ?`,
+      numId,
+    );
+    return { success: true, message: 'Broadcast status updated.' };
+  }
+
+  @Delete('latest-updates/:id')
+  async deleteLatestUpdate(@Param('id') id: string) {
+    await this.ensureLatestUpdatesTable();
+    const numId = parseInt(id, 10);
+    if (!numId) throw new BadRequestException('Invalid ID');
+    await this.prisma.$executeRawUnsafe(`DELETE FROM \`latest_updates\` WHERE id = ?`, numId);
+    return { success: true, message: 'Broadcast deleted from history.' };
   }
 }

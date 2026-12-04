@@ -1,13 +1,22 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, UnauthorizedException, ServiceUnavailableException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { KeyedOtpManager } from '../auth/keyed-otp.manager';
 import { Msg91Service } from '../auth/msg91.service';
+import { FirebaseAuthService } from '../auth/firebase-auth.service';
+import { EmailOtpService } from '../../common/email/email-otp.service';
+import { normalizeMobileNumber, getPhoneLookupVariants } from '../../common/utils/phone.util';
+import { validatePasswordPolicy, hashPassword, verifyPassword, persistUserPassword } from '../../common/security/password.util';
+import { decodeAndValidateBase64Image } from '../../common/security/upload-validator';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as crypto from 'crypto';
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly firebaseAuthService?: FirebaseAuthService,
+  ) {}
 
   /**
    * Calculate profile completion percentage based on devotional attributes
@@ -106,9 +115,15 @@ export class UsersService {
       const updateData: any = {};
 
       if (dto.fullName !== undefined) updateData.fullName = dto.fullName.trim();
-      if (dto.email !== undefined) updateData.email = dto.email ? dto.email.trim() : null;
-      if (dto.phoneNumber !== undefined && dto.phoneNumber) {
-        updateData.phoneNumber = dto.phoneNumber.replace(/[^0-9]/g, '').slice(-10);
+      // Protect verified login identifiers from direct generic profile overwrite
+      if (dto.email !== undefined && !(user as any).emailVerified) {
+        updateData.email = dto.email ? String(dto.email).trim().toLowerCase() : null;
+        updateData.emailVerified = false;
+      }
+      if (dto.phoneNumber !== undefined && dto.phoneNumber && !(user as any).mobileVerified && !user.phoneNumber) {
+        const norm = normalizeMobileNumber(dto.phoneNumber);
+        updateData.phoneNumber = norm.canonicalE164;
+        updateData.mobileVerified = false;
       }
       if (dto.profileImageUrl !== undefined) {
         updateData.profileImageUrl = dto.profileImageUrl ? dto.profileImageUrl.trim() : null;
@@ -211,52 +226,546 @@ export class UsersService {
   /**
    * Upload Profile Photo (Base64 JPEG/PNG)
    */
-  async uploadProfilePhoto(userId: number, base64Image: string) {
+  async uploadProfilePhoto(
+    userId: number,
+    base64Image: string,
+    extra?: { email?: string; phoneNumber?: string; fullName?: string },
+  ) {
     if (!base64Image) {
       throw new BadRequestException('Image data is required.');
     }
 
-    let user = await this.prisma.appUser.findUnique({
-      where: { id: userId },
-    });
+    const user = userId > 0
+      ? await this.prisma.appUser.findUnique({ where: { id: userId } })
+      : null;
+
     if (!user) {
       throw new BadRequestException('Devotee user not found.');
     }
     const targetUserId = user.id;
 
-    // Strip data URI prefix if present
-    const cleanBase64 = base64Image.replace(/^data:image\/\w+;base64,/, '');
-    const buffer = Buffer.from(cleanBase64, 'base64');
+    // Validate image magic bytes (JPEG/PNG/WebP only) & max 5MB
+    const { buffer, image } = decodeAndValidateBase64Image(base64Image, 5 * 1024 * 1024);
 
-    const uploadsDir = path.resolve(process.cwd(), 'uploads/profiles');
+    const uploadsRoot = fs.existsSync(path.join(process.cwd(), 'apps', 'api', 'uploads'))
+      ? path.join(process.cwd(), 'apps', 'api', 'uploads')
+      : path.resolve(process.cwd(), 'uploads');
+    const uploadsDir = path.join(uploadsRoot, 'profiles');
     if (!fs.existsSync(uploadsDir)) {
       fs.mkdirSync(uploadsDir, { recursive: true });
     }
 
-    const filename = `profile_${targetUserId}_${Date.now()}.jpg`;
+    const filename = `profile_${targetUserId}_${crypto.randomUUID()}.${image.ext}`;
     const filePath = path.join(uploadsDir, filename);
     fs.writeFileSync(filePath, buffer);
 
-    // Save robust data URI so React Native mobile Image renders immediately
-    const dataUri = `data:image/jpeg;base64,${cleanBase64}`;
     const relativeUrl = `/uploads/profiles/${filename}`;
 
     await this.prisma.appUser.update({
       where: { id: targetUserId },
-      data: { profileImageUrl: dataUri },
+      data: { profileImageUrl: relativeUrl },
     });
 
     return {
       success: true,
-      profileImageUrl: dataUri,
+      profileImageUrl: relativeUrl,
       relativeUrl,
       profile: await this.getProfile(targetUserId, user.preferredLang || 'te'),
     };
   }
 
+  private async ensureDeletionColumns() {
+    try {
+      await this.prisma.$queryRawUnsafe(`
+        ALTER TABLE \`app_users\`
+        ADD COLUMN IF NOT EXISTS \`deletion_requested\` TINYINT(1) NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS \`deletion_requested_at\` DATETIME NULL,
+        ADD COLUMN IF NOT EXISTS \`deletion_reason\` VARCHAR(500) NULL
+      `);
+    } catch {
+      // Ignore if columns already exist or MySQL version doesn't support IF NOT EXISTS
+      const cols = [
+        'ADD COLUMN `deletion_requested` TINYINT(1) NOT NULL DEFAULT 0',
+        'ADD COLUMN `deletion_requested_at` DATETIME NULL',
+        'ADD COLUMN `deletion_reason` VARCHAR(500) NULL',
+      ];
+      for (const colDef of cols) {
+        try {
+          await this.prisma.$queryRawUnsafe(`ALTER TABLE \`app_users\` ${colDef}`);
+        } catch {}
+      }
+    }
+  }
+
   /**
    * Submit Account Deletion Request with OTP Verification
    */
+  async sendDeletionEmailOtp(userId: number) {
+    const user = await this.prisma.appUser.findUnique({
+      where: { id: userId },
+    });
+
+    if (!user) {
+      throw new NotFoundException('User profile not found.');
+    }
+
+    const rawEmail = (user.email || (user.phoneNumber && user.phoneNumber.includes('@') ? user.phoneNumber : '') || '').trim().toLowerCase();
+    if (!rawEmail || !rawEmail.includes('@')) {
+      throw new BadRequestException('Email address is not added to your profile. Please add your email first.');
+    }
+
+    const cooldownRemaining = KeyedOtpManager.getRemainingCooldown(rawEmail);
+    if (cooldownRemaining > 0) {
+      throw new BadRequestException(`Please wait ${cooldownRemaining} seconds before requesting a new OTP.`);
+    }
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    KeyedOtpManager.saveChallenge(rawEmail, otp);
+    await EmailOtpService.sendDeletionOtpEmail(rawEmail, otp, user.fullName);
+
+    return {
+      success: true,
+      message: 'Verification OTP sent to your registered email.',
+      email: rawEmail,
+    };
+  }
+
+  async createUserPassword(userId: number, password: string, confirmPassword: string) {
+    validatePasswordPolicy(password, confirmPassword);
+    const user = await this.prisma.appUser.findUnique({ where: { id: userId } });
+    if (!user || user.isDeleted) {
+      throw new NotFoundException('User profile not found.');
+    }
+    if (!(user as any).mobileVerified && !(user as any).emailVerified) {
+      throw new BadRequestException(
+        'Please verify either your email address or mobile number before setting a password.',
+      );
+    }
+    const { hash, algo } = await hashPassword(password);
+    await persistUserPassword(this.prisma, userId, hash, algo);
+    return { success: true, message: 'Password created successfully.' };
+  }
+
+  async changeUserPassword(
+    userId: number,
+    currentPassword: string | undefined,
+    newPassword: string,
+    confirmPassword: string,
+    currentSessionId?: string,
+  ) {
+    validatePasswordPolicy(newPassword, confirmPassword);
+    const user = await this.prisma.appUser.findUnique({ where: { id: userId } });
+    if (!user || user.isDeleted) {
+      throw new NotFoundException('User profile not found.');
+    }
+    if (!(user as any).mobileVerified && !(user as any).emailVerified) {
+      throw new BadRequestException(
+        'Please verify either your email address or mobile number before updating your password.',
+      );
+    }
+    if (user.passwordHash) {
+      if (!currentPassword) {
+        throw new BadRequestException('Current password is required.');
+      }
+      const valid = await verifyPassword(currentPassword, user.passwordHash);
+      if (!valid) {
+        throw new UnauthorizedException('Current password is incorrect.');
+      }
+    }
+    const { hash, algo } = await hashPassword(newPassword);
+    await persistUserPassword(this.prisma, userId, hash, algo);
+    if (this.prisma.userSession?.updateMany) {
+      try {
+        await this.prisma.userSession.updateMany({
+          where: {
+            userId,
+            revokedAt: null,
+            ...(currentSessionId ? { id: { not: currentSessionId } } : {}),
+          },
+          data: { revokedAt: new Date() },
+        });
+      } catch {
+        // Ignore session revocation failure if table/column differs
+      }
+    }
+    return { success: true, message: 'Password updated successfully.' };
+  }
+
+  async requestMobileLinkOtp(userId: number, rawPhoneNumber: string) {
+    const normalized = normalizeMobileNumber(rawPhoneNumber);
+    const existingOwner = await this.prisma.appUser.findFirst({
+      where: {
+        phoneNumber: { in: normalized.variants },
+        id: { not: userId },
+      },
+      select: { id: true },
+    });
+    if (existingOwner) {
+      throw new ConflictException('This mobile number cannot be linked to your account.');
+    }
+
+    const challengeKey = `mobile_link:${userId}:${normalized.canonicalE164}`;
+    const cooldown = KeyedOtpManager.getRemainingCooldown(challengeKey);
+    if (cooldown > 0) {
+      throw new BadRequestException(`Please wait ${cooldown} seconds before requesting a new OTP.`);
+    }
+
+    const isMsg91Active = Boolean(process.env.MSG91_AUTH_KEY || process.env.SMS_API_KEY);
+    if (isMsg91Active) {
+      const msg91Result = await Msg91Service.sendOtp(normalized.national10);
+      if (!msg91Result.success) {
+        throw new BadRequestException(msg91Result.message);
+      }
+    } else if (process.env.NODE_ENV === 'production') {
+      throw new ServiceUnavailableException('SMS verification gateway is not configured.');
+    } else {
+      const otp = crypto.randomInt(100000, 1000000).toString();
+      KeyedOtpManager.saveChallenge(challengeKey, otp);
+    }
+
+    return {
+      success: true,
+      message: 'Verification OTP sent to the mobile number.',
+      phoneNumber: normalized.canonicalE164,
+    };
+  }
+
+  async verifyAndLinkMobile(userId: number, rawPhoneNumber: string, otp: string, firebaseIdToken?: string) {
+    const normalized = normalizeMobileNumber(rawPhoneNumber);
+    const existingOwner = await this.prisma.appUser.findFirst({
+      where: {
+        phoneNumber: { in: normalized.variants },
+        id: { not: userId },
+      },
+      select: { id: true },
+    });
+    if (existingOwner) {
+      throw new ConflictException('This mobile number cannot be linked to your account.');
+    }
+
+    const challengeKey = `mobile_link:${userId}:${normalized.canonicalE164}`;
+    const trimmedOtp = String(otp || '').trim();
+    const isMsg91Active = Boolean(process.env.MSG91_AUTH_KEY || process.env.SMS_API_KEY);
+    if (firebaseIdToken && firebaseIdToken.trim()) {
+      if (!this.firebaseAuthService) {
+        throw new ServiceUnavailableException('Firebase Phone verification is not available.');
+      }
+      const verified = await this.firebaseAuthService.verifyFirebaseIdToken(firebaseIdToken.trim());
+      if (verified.cleanPhone !== normalized.national10) {
+        throw new BadRequestException('Verified mobile number does not match the entered number.');
+      }
+    } else if (isMsg91Active) {
+      const msg91Verify = await Msg91Service.verifyOtp(normalized.national10, trimmedOtp);
+      if (!msg91Verify.verified) {
+        throw new BadRequestException(msg91Verify.message || 'Invalid or expired OTP code.');
+      }
+    } else {
+      const localVerify = KeyedOtpManager.verify(challengeKey, trimmedOtp);
+      if (!localVerify.valid) {
+        throw new BadRequestException(localVerify.reason || 'Invalid or expired OTP code.');
+      }
+    }
+
+    try {
+      await this.prisma.appUser.update({
+        where: { id: userId },
+        data: {
+          phoneNumber: normalized.canonicalE164,
+          mobileVerified: true,
+        } as any,
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        throw new ConflictException('This mobile number cannot be linked to your account.');
+      }
+      await this.prisma.appUser.update({
+        where: { id: userId },
+        data: { phoneNumber: normalized.canonicalE164 },
+      });
+      await this.prisma
+        .$executeRawUnsafe('UPDATE app_users SET mobile_verified = 1 WHERE id = ?', userId)
+        .catch(() => {});
+    }
+
+    const dynamicKey = crypto.randomBytes(16).toString('hex');
+    return {
+      success: true,
+      verified: true,
+      dynamicKey,
+      message: 'Mobile number verified and linked to your account.',
+      phoneNumber: normalized.canonicalE164,
+      verifiedMobile: normalized.canonicalE164,
+      mobileVerified: true,
+      verifiedOtp: trimmedOtp,
+      verifiedKycOtp: trimmedOtp,
+    };
+  }
+
+  async requestEmailLinkOtp(userId: number, rawEmailInput: string) {
+    const cleanEmail = String(rawEmailInput || '').trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new BadRequestException('Please enter a valid email address.');
+    }
+
+    const existingOwner = await this.prisma.appUser.findFirst({
+      where: {
+        email: cleanEmail,
+        id: { not: userId },
+      },
+      select: { id: true },
+    });
+    if (existingOwner) {
+      throw new ConflictException('This email address cannot be linked to your account.');
+    }
+
+    const challengeKey = `email_link:${userId}:${cleanEmail}`;
+    const cooldown = KeyedOtpManager.getRemainingCooldown(challengeKey);
+    if (cooldown > 0) {
+      throw new BadRequestException(`Please wait ${cooldown} seconds before requesting a new OTP.`);
+    }
+
+    const user = await this.prisma.appUser.findUnique({ where: { id: userId }, select: { fullName: true } });
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    KeyedOtpManager.saveChallenge(challengeKey, otp);
+    await EmailOtpService.sendEmailVerificationOtpEmail(cleanEmail, otp, user?.fullName);
+
+    return {
+      success: true,
+      message: 'Verification OTP sent to your email address.',
+      email: cleanEmail,
+    };
+  }
+
+  async verifyAndLinkEmail(userId: number, rawEmailInput: string, otp: string) {
+    const cleanEmail = String(rawEmailInput || '').trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new BadRequestException('Please enter a valid email address.');
+    }
+
+    const existingOwner = await this.prisma.appUser.findFirst({
+      where: {
+        email: cleanEmail,
+        id: { not: userId },
+      },
+      select: { id: true },
+    });
+    if (existingOwner) {
+      throw new ConflictException('This email address cannot be linked to your account.');
+    }
+
+    const challengeKey = `email_link:${userId}:${cleanEmail}`;
+    const localVerify = KeyedOtpManager.verify(challengeKey, String(otp || '').trim());
+    if (!localVerify.valid) {
+      throw new BadRequestException(localVerify.reason || 'Invalid or expired OTP code.');
+    }
+
+    try {
+      await this.prisma.appUser.update({
+        where: { id: userId },
+        data: {
+          email: cleanEmail,
+          emailVerified: true,
+        } as any,
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        throw new ConflictException('This email address cannot be linked to your account.');
+      }
+      await this.prisma.appUser.update({
+        where: { id: userId },
+        data: { email: cleanEmail },
+      });
+      await this.prisma
+        .$executeRawUnsafe('UPDATE app_users SET email_verified = 1 WHERE id = ?', userId)
+        .catch(() => {});
+    }
+
+    const dynamicKey = crypto.randomBytes(16).toString('hex');
+    const verifiedOtp = String(otp || '').trim();
+    return {
+      success: true,
+      verified: true,
+      dynamicKey,
+      message: 'Email address verified and linked to your account.',
+      email: cleanEmail,
+      verifiedEmail: cleanEmail,
+      emailVerified: true,
+      verifiedOtp,
+      verifiedKycOtp: verifiedOtp,
+    };
+  }
+
+  async getLinkedAccounts(userId: number) {
+    const user = await this.prisma.appUser.findUnique({
+      where: { id: userId },
+      include: { socialAccounts: true },
+    });
+    if (!user || user.isDeleted) {
+      throw new NotFoundException('User profile not found.');
+    }
+
+    const socialAccounts = (user as any).socialAccounts || [];
+    const googleLinked = Boolean(
+      user.googleId ||
+      socialAccounts.some((s: any) => String(s.provider || '').toUpperCase() === 'GOOGLE'),
+    );
+    const appleLinked = Boolean(
+      (user as any).appleId ||
+      socialAccounts.some((s: any) => String(s.provider || '').toUpperCase() === 'APPLE'),
+    );
+
+    return {
+      success: true,
+      linkedAccounts: {
+        mobile: {
+          value: user.phoneNumber || null,
+          verified: Boolean((user as any).mobileVerified),
+        },
+        email: {
+          value: user.email || null,
+          verified: Boolean((user as any).emailVerified),
+        },
+        password: {
+          configured: Boolean(user.passwordHash),
+          updatedAt: (user as any).passwordUpdatedAt || null,
+        },
+        google: {
+          connected: googleLinked,
+        },
+        apple: {
+          connected: appleLinked,
+        },
+      },
+    };
+  }
+
+  async unlinkProvider(userId: number, provider: 'google' | 'apple', sessionId?: string) {
+    if (sessionId && this.prisma.userSession?.findUnique) {
+      const currentSession = await this.prisma.userSession.findUnique({ where: { id: sessionId } });
+      if (!currentSession || currentSession.userId !== userId || currentSession.revokedAt) {
+        throw new UnauthorizedException('Session is no longer valid. Please sign in again.');
+      }
+      let originalAuthTime = currentSession.createdAt ? new Date(currentSession.createdAt).getTime() : Date.now();
+      if (currentSession.sessionFamilyId && this.prisma.userSession?.findFirst) {
+        const rootSession = await this.prisma.userSession.findFirst({
+          where: { sessionFamilyId: currentSession.sessionFamilyId, userId },
+          orderBy: { createdAt: 'asc' },
+        });
+        if (rootSession?.createdAt) {
+          originalAuthTime = new Date(rootSession.createdAt).getTime();
+        }
+      }
+      if (Date.now() - originalAuthTime > 30 * 60 * 1000) {
+        throw new UnauthorizedException('Recent authentication required before unlinking a login provider.');
+      }
+    }
+
+    const user = await this.prisma.appUser.findUnique({
+      where: { id: userId },
+      include: { socialAccounts: true },
+    });
+    if (!user || user.isDeleted) {
+      throw new NotFoundException('User profile not found.');
+    }
+
+    const socialAccounts = (user as any).socialAccounts || [];
+    const hasGoogle = Boolean(
+      user.googleId || socialAccounts.some((s: any) => String(s.provider || '').toUpperCase() === 'GOOGLE'),
+    );
+    const hasApple = Boolean(
+      (user as any).appleId || socialAccounts.some((s: any) => String(s.provider || '').toUpperCase() === 'APPLE'),
+    );
+    const hasVerifiedMobile = Boolean(user.phoneNumber && (user as any).mobileVerified);
+    const hasVerifiedEmailPassword = Boolean(user.email && (user as any).emailVerified && user.passwordHash);
+
+    const remainingMethods =
+      (hasVerifiedMobile ? 1 : 0) +
+      (hasVerifiedEmailPassword ? 1 : 0) +
+      (provider !== 'google' && hasGoogle ? 1 : 0) +
+      (provider !== 'apple' && hasApple ? 1 : 0);
+
+    if (remainingMethods < 1) {
+      throw new BadRequestException(
+        'Cannot unlink your last usable login method. Please verify a mobile number or set an email and password first.',
+      );
+    }
+
+    if (provider === 'google') {
+      await this.prisma.appUser.update({
+        where: { id: userId },
+        data: { googleId: null },
+      });
+      if (this.prisma.socialAuthAccount?.deleteMany) {
+        await this.prisma.socialAuthAccount.deleteMany({
+          where: { userId, provider: 'GOOGLE' },
+        });
+      }
+    } else {
+      await this.prisma.appUser.update({
+        where: { id: userId },
+        data: { appleId: null } as any,
+      });
+      if (this.prisma.socialAuthAccount?.deleteMany) {
+        await this.prisma.socialAuthAccount.deleteMany({
+          where: { userId, provider: 'APPLE' },
+        });
+      }
+    }
+
+    return this.getLinkedAccounts(userId);
+  }
+
+  async getActiveSessions(userId: number, currentSessionId?: string) {
+    if (!this.prisma.userSession?.findMany) {
+      return { success: true, sessions: [] };
+    }
+    const sessions = await this.prisma.userSession.findMany({
+      where: {
+        userId,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        deviceName: true,
+        platform: true,
+        lastUsedAt: true,
+        createdAt: true,
+        expiresAt: true,
+      },
+    });
+    return {
+      success: true,
+      sessions: sessions.map((s: any) => ({
+        ...s,
+        isCurrent: Boolean(currentSessionId && s.id === currentSessionId),
+      })),
+    };
+  }
+
+  async revokeUserSession(userId: number, targetSessionId: string) {
+    if (!this.prisma.userSession?.updateMany) {
+      return { success: true };
+    }
+    await this.prisma.userSession.updateMany({
+      where: { id: targetSessionId, userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    return { success: true, message: 'Session revoked successfully.' };
+  }
+
+  async logoutAllUserSessions(userId: number) {
+    if (!this.prisma.userSession?.updateMany) {
+      return { success: true };
+    }
+    await this.prisma.userSession.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    return { success: true, message: 'Logged out from all devices successfully.' };
+  }
+
   async requestAccountDeletion(userId: number, otp: string, reason?: string) {
     const user = await this.prisma.appUser.findUnique({
       where: { id: userId },
@@ -266,35 +775,73 @@ export class UsersService {
       throw new NotFoundException('User profile not found.');
     }
 
-    if (!user.phoneNumber) {
-      throw new BadRequestException('User does not have a registered mobile number for OTP verification.');
+    const rawEmail = (user.email || (user.phoneNumber && user.phoneNumber.includes('@') ? user.phoneNumber : '') || '').trim().toLowerCase();
+
+    if (!rawEmail || !rawEmail.includes('@')) {
+      throw new BadRequestException('Email address is not added to your profile. Please add your email first.');
     }
 
-    const cleanPhone = user.phoneNumber.replace(/[^0-9]/g, '').slice(-10);
-
-    // Verify OTP using production SMS provider or dev manager
-    const isMsg91Active = Boolean(process.env.MSG91_AUTH_KEY);
-    if (isMsg91Active) {
-      const msg91Verify = await Msg91Service.verifyOtp(cleanPhone, otp.trim());
-      if (!msg91Verify.verified) {
-        throw new BadRequestException(msg91Verify.message || 'Invalid or expired OTP code.');
-      }
-    } else {
-      const localVerify = KeyedOtpManager.verify(cleanPhone, otp.trim());
-      if (!localVerify.valid) {
-        throw new BadRequestException(localVerify.reason || 'Invalid or expired OTP code.');
-      }
+    const trimmedOtp = otp.trim();
+    const localVerify = KeyedOtpManager.verify(rawEmail, trimmedOtp);
+    if (!localVerify.valid) {
+      throw new BadRequestException(localVerify.reason || 'Invalid or expired OTP code.');
     }
+
+    // Revoke all active user sessions on deletion request
+    try {
+      await this.prisma.userSession.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    } catch {}
+
+    // Ensure deletion columns exist on live MariaDB before updating
+    await this.ensureDeletionColumns();
+
+    const safeReason = (reason || 'User requested account removal via mobile application.').trim().slice(0, 500);
+    const now = new Date();
 
     // Mark deletion request on user record in MariaDB
-    const updated = await this.prisma.appUser.update({
-      where: { id: userId },
-      data: {
-        deletionRequested: true,
-        deletionRequestedAt: new Date(),
-        deletionReason: reason || 'User requested account removal via mobile application.',
-      },
-    });
+    let updated: any = user;
+    try {
+      updated = await this.prisma.appUser.update({
+        where: { id: userId },
+        data: {
+          deletionRequested: true,
+          deletionRequestedAt: now,
+          deletionReason: safeReason,
+        },
+      });
+    } catch (updateErr: any) {
+      // Fallback: update MySQL columns directly via raw SQL if cPanel Prisma Client is out of sync
+      try {
+        await this.prisma.$executeRawUnsafe(
+          'UPDATE `app_users` SET `deletion_requested` = 1, `deletion_requested_at` = ?, `deletion_reason` = ? WHERE `id` = ?',
+          now,
+          safeReason,
+          userId,
+        );
+        updated = {
+          ...user,
+          deletionRequested: true,
+          deletionRequestedAt: now,
+          deletionReason: safeReason,
+        };
+      } catch (rawErr: any) {
+        try {
+          updated = await this.prisma.appUser.update({
+            where: { id: userId },
+            data: {
+              isSuspended: true,
+            },
+          });
+        } catch (fallbackErr: any) {
+          throw new BadRequestException(
+            'Unable to process account deletion request at this time. Please try again.'
+          );
+        }
+      }
+    }
 
     // Write audit log for administrator review
     try {
@@ -495,6 +1042,69 @@ export class UsersService {
       message: 'App preferences updated successfully.',
       data: updated,
     };
+  }
+
+  async getFavoriteTemples(userId: number) {
+    const favs = await this.prisma.templeFavorite.findMany({
+      where: { userId },
+      include: {
+        temple: {
+          select: {
+            id: true,
+            slug: true,
+            name: true,
+            primaryDeity: true,
+            templeType: true,
+            heroImageUrl: true,
+            city: true,
+            district: true,
+            state: true,
+            latitude: true,
+            longitude: true,
+            isVerified: true,
+            status: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    return {
+      success: true,
+      favorites: favs
+        .filter((f) => f.temple && f.temple.status === 'PUBLISHED')
+        .map((f) => ({
+          id: f.id,
+          templeId: f.templeId,
+          createdAt: f.createdAt,
+          temple: f.temple,
+        })),
+    };
+  }
+
+  async addFavoriteTemple(userId: number, templeId: number) {
+    if (!templeId || isNaN(templeId)) {
+      throw new BadRequestException('Valid templeId is required.');
+    }
+    const temple = await this.prisma.temple.findUnique({ where: { id: templeId } });
+    if (!temple || temple.status !== 'PUBLISHED') {
+      throw new NotFoundException('Published temple not found.');
+    }
+    const favorite = await this.prisma.templeFavorite.upsert({
+      where: { userId_templeId: { userId, templeId } },
+      update: {},
+      create: { userId, templeId },
+    });
+    return { success: true, favorite };
+  }
+
+  async removeFavoriteTemple(userId: number, templeId: number) {
+    if (!templeId || isNaN(templeId)) {
+      throw new BadRequestException('Valid templeId is required.');
+    }
+    await this.prisma.templeFavorite.deleteMany({
+      where: { userId, templeId },
+    });
+    return { success: true, message: 'Temple removed from favorites.' };
   }
 }
 

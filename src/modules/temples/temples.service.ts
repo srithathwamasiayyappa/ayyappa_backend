@@ -1,5 +1,25 @@
-import { Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+
+const ALLOWED_RADII_KM = new Set([5, 10, 25, 50, 100]);
+
+export function calculateHaversineKm(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+): number {
+  if (lat1 === lat2 && lon1 === lon2) return 0;
+  const R = 6371; // Earth radius in km
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c * 100) / 100;
+}
 
 export interface TempleDto {
   id: string;
@@ -758,5 +778,170 @@ export class TemplesService implements OnModuleInit {
     }
 
     throw new NotFoundException(`Temple not found for identifier: ${idOrSlug}`);
+  }
+
+  async findNearbyTemples(params: {
+    latitude?: string | number;
+    longitude?: string | number;
+    radiusKm?: string | number;
+    deity?: string;
+    templeType?: string;
+    q?: string;
+    lang?: string;
+    page?: string | number;
+    limit?: string | number;
+    sort?: string;
+    verifiedOnly?: string | boolean;
+  }) {
+    const hasLat = params.latitude !== undefined && params.latitude !== '';
+    const hasLng = params.longitude !== undefined && params.longitude !== '';
+
+    const page = Math.max(1, Number(params.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(params.limit) || 20));
+    const sort = (params.sort || (hasLat && hasLng ? 'nearest' : 'featured')).toLowerCase();
+
+    let latNum: number | null = null;
+    let lngNum: number | null = null;
+    let radiusKm = params.radiusKm !== undefined && params.radiusKm !== '' ? Number(params.radiusKm) : 25;
+
+    if (hasLat || hasLng) {
+      if (!hasLat || !hasLng) {
+        throw new BadRequestException('Both latitude and longitude are required for nearby search.');
+      }
+      latNum = Number(params.latitude);
+      lngNum = Number(params.longitude);
+      if (isNaN(latNum) || latNum < -90 || latNum > 90) {
+        throw new BadRequestException('Invalid latitude. Must be between -90 and 90.');
+      }
+      if (isNaN(lngNum) || lngNum < -180 || lngNum > 180) {
+        throw new BadRequestException('Invalid longitude. Must be between -180 and 180.');
+      }
+      if (isNaN(radiusKm) || !ALLOWED_RADII_KM.has(radiusKm)) {
+        throw new BadRequestException('Unsupported radiusKm. Allowed values: 5, 10, 25, 50, 100.');
+      }
+    }
+
+    const where: any = {
+      status: 'PUBLISHED',
+      isVerified: true,
+    };
+
+    if (latNum !== null && lngNum !== null) {
+      const latDelta = radiusKm / 111.045;
+      const cosLat = Math.max(0.01, Math.cos((latNum * Math.PI) / 180));
+      const lngDelta = radiusKm / (111.045 * cosLat);
+      where.latitude = { not: null, gte: latNum - latDelta, lte: latNum + latDelta };
+      where.longitude = { not: null, gte: lngNum - lngDelta, lte: lngNum + lngDelta };
+    }
+
+    if (params.deity && params.deity !== 'all') {
+      where.primaryDeity = { contains: params.deity.trim() };
+    }
+    if (params.templeType && params.templeType !== 'all') {
+      where.templeType = { contains: params.templeType.trim() };
+    }
+    if (params.q && params.q.trim()) {
+      const q = params.q.trim();
+      where.OR = [
+        { name: { contains: q } },
+        { primaryDeity: { contains: q } },
+        { city: { contains: q } },
+        { district: { contains: q } },
+        { state: { contains: q } },
+      ];
+    }
+
+    const candidates = await this.prisma.temple.findMany({
+      where,
+      select: {
+        id: true,
+        slug: true,
+        name: true,
+        primaryDeity: true,
+        templeType: true,
+        heroImageUrl: true,
+        gopuramImageUrl: true,
+        city: true,
+        district: true,
+        state: true,
+        address: true,
+        latitude: true,
+        longitude: true,
+        isVerified: true,
+        isFeatured: true,
+        timings: {
+          where: { isActive: true },
+          orderBy: [{ isSpecialHours: 'desc' }, { sortOrder: 'asc' }],
+          select: {
+            id: true,
+            title: true,
+            timeWindow: true,
+            isSpecialHours: true,
+            specialDate: true,
+          },
+        },
+      },
+    });
+
+    const mapped = candidates
+      .map((t) => {
+        const tLat = t.latitude !== null && t.latitude !== undefined ? Number(t.latitude) : null;
+        const tLng = t.longitude !== null && t.longitude !== undefined ? Number(t.longitude) : null;
+        let distanceKm: number | null = null;
+        if (latNum !== null && lngNum !== null) {
+          if (tLat === null || tLng === null || isNaN(tLat) || isNaN(tLng)) return null;
+          distanceKm = calculateHaversineKm(latNum, lngNum, tLat, tLng);
+          if (distanceKm > radiusKm) return null;
+        }
+        return {
+          id: t.id,
+          slug: t.slug,
+          name: t.name,
+          primaryDeity: t.primaryDeity,
+          templeType: t.templeType || 'Temple',
+          thumbnailUrl: t.heroImageUrl || t.gopuramImageUrl || null,
+          bannerUrl: t.heroImageUrl || null,
+          city: t.city,
+          district: t.district,
+          state: t.state,
+          address: t.address,
+          latitude: tLat,
+          longitude: tLng,
+          distanceKm,
+          isVerified: Boolean(t.isVerified),
+          isFeatured: Boolean(t.isFeatured),
+          todayTimings: t.timings || [],
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    mapped.sort((a, b) => {
+      if (sort === 'name') {
+        return a.name.localeCompare(b.name) || a.id - b.id;
+      }
+      if (sort === 'featured') {
+        if (a.isFeatured !== b.isFeatured) return a.isFeatured ? -1 : 1;
+      }
+      if (a.distanceKm !== null && b.distanceKm !== null) {
+        if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
+      }
+      return a.id - b.id;
+    });
+
+    const total = mapped.length;
+    const start = (page - 1) * limit;
+    const data = mapped.slice(start, start + limit);
+
+    return {
+      success: true,
+      mode: latNum !== null && lngNum !== null ? 'NEARBY' : 'ALL',
+      distanceType: latNum !== null && lngNum !== null ? 'STRAIGHT_LINE_KM' : null,
+      radiusKm: latNum !== null && lngNum !== null ? radiusKm : null,
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+      data,
+    };
   }
 }

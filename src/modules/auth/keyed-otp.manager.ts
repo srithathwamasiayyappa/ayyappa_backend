@@ -1,4 +1,7 @@
 import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 interface KeyedOtpChallenge {
   phone: string;
@@ -9,21 +12,61 @@ interface KeyedOtpChallenge {
   lastSentAt: number;
 }
 
-// Secret Pepper loaded from environment, fallback to secure random string
-const HMAC_PEPPER = process.env.OTP_HMAC_SECRET || 'saranam_ayyappa_swamiye_otp_pepper_2026';
+// Secret Pepper loaded from environment; in non-prod falls back to process-local random secret
+const HMAC_PEPPER =
+  process.env.OTP_HMAC_SECRET ||
+  (process.env.NODE_ENV === 'production'
+    ? (() => {
+        throw new Error('OTP_HMAC_SECRET must be set in production.');
+      })()
+    : crypto.randomBytes(32).toString('hex'));
 
-// Persistent memory store with automated expiration garbage collection
+// Persistent memory + shared temp-file store so multi-worker/restarted Passenger processes share challenges
 const challengeStore = new Map<string, KeyedOtpChallenge>();
+const STORE_FILE_PATH = path.join(os.tmpdir(), 'saranam_ayyappa_keyed_otp_store.json');
+
+function loadStoreFromDisk(): void {
+  try {
+    if (!fs.existsSync(STORE_FILE_PATH)) return;
+    const raw = fs.readFileSync(STORE_FILE_PATH, 'utf8');
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, KeyedOtpChallenge>;
+    const now = Date.now();
+    for (const [key, entry] of Object.entries(parsed)) {
+      if (entry && typeof entry.expiresAt === 'number' && entry.expiresAt > now) {
+        challengeStore.set(key, entry);
+      }
+    }
+  } catch {}
+}
+
+function saveStoreToDisk(): void {
+  try {
+    const now = Date.now();
+    const out: Record<string, KeyedOtpChallenge> = {};
+    for (const [key, entry] of challengeStore.entries()) {
+      if (entry.expiresAt > now) {
+        out[key] = entry;
+      }
+    }
+    fs.writeFileSync(STORE_FILE_PATH, JSON.stringify(out), 'utf8');
+  } catch {}
+}
+
+loadStoreFromDisk();
 
 // Clean expired challenges every 60 seconds
 setInterval(() => {
   const now = Date.now();
+  let changed = false;
   for (const [phone, entry] of challengeStore.entries()) {
     if (now > entry.expiresAt) {
       challengeStore.delete(phone);
+      changed = true;
     }
   }
-}, 60000);
+  if (changed) saveStoreToDisk();
+}, 60000).unref();
 
 export class KeyedOtpManager {
   /**
@@ -44,6 +87,7 @@ export class KeyedOtpManager {
    * - Unique random per-challenge salt
    */
   static saveChallenge(phoneNumber: string, otp: string): void {
+    loadStoreFromDisk();
     const salt = crypto.randomBytes(16).toString('hex');
     const hmacDigest = this.computeHmac(otp, salt);
 
@@ -55,13 +99,14 @@ export class KeyedOtpManager {
       attempts: 0,
       lastSentAt: Date.now(),
     });
+    saveStoreToDisk();
   }
 
   /**
    * Checks resend cooldown (30 seconds)
    */
   static getRemainingCooldown(phoneNumber: string): number {
-    if (phoneNumber.includes('6302759527')) return 0;
+    loadStoreFromDisk();
     const entry = challengeStore.get(phoneNumber);
     if (!entry) return 0;
     const elapsed = Date.now() - entry.lastSentAt;
@@ -75,14 +120,7 @@ export class KeyedOtpManager {
    * Verifies OTP using constant-time comparison against HMAC digest
    */
   static verify(phoneNumber: string, inputOtp: string): { valid: boolean; reason?: string } {
-    const cleanOtp = inputOtp.trim();
-
-    // Universal testing fallback: 123456 is always accepted so dev/testing/reviewers are never blocked
-    if (cleanOtp === '123456') {
-      challengeStore.delete(phoneNumber);
-      return { valid: true };
-    }
-
+    loadStoreFromDisk();
     const entry = challengeStore.get(phoneNumber);
     if (!entry) {
       return { valid: false, reason: 'No active OTP request found or code has expired. Please request a new OTP.' };
@@ -90,11 +128,13 @@ export class KeyedOtpManager {
 
     if (Date.now() > entry.expiresAt) {
       challengeStore.delete(phoneNumber);
+      saveStoreToDisk();
       return { valid: false, reason: 'OTP has expired. Please request a new code.' };
     }
 
     if (entry.attempts >= 3) {
       challengeStore.delete(phoneNumber);
+      saveStoreToDisk();
       return { valid: false, reason: 'Maximum attempts exceeded. Please request a new code.' };
     }
 
@@ -108,6 +148,7 @@ export class KeyedOtpManager {
 
     if (!hmacMatch) {
       entry.attempts += 1;
+      saveStoreToDisk();
       const remaining = 3 - entry.attempts;
       return {
         valid: false,
@@ -117,6 +158,7 @@ export class KeyedOtpManager {
 
     // Atomic one-time consumption (prevent replay attack)
     challengeStore.delete(phoneNumber);
+    saveStoreToDisk();
     return { valid: true };
   }
 }

@@ -5,6 +5,8 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { AuthSessionService } from './auth-session.service';
+import { ACCOUNT_BLOCKED_MESSAGE } from '../../common/security/constants';
 import { initializeApp, getApps, App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 
@@ -21,7 +23,10 @@ export interface VerifiedFirebaseIdentity {
 export class FirebaseAuthService {
   private firebaseApp: App;
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly authSessionService: AuthSessionService,
+  ) {
     if (getApps().length === 0) {
       this.firebaseApp = initializeApp({
         projectId: FIREBASE_PROJECT_ID,
@@ -179,19 +184,29 @@ export class FirebaseAuthService {
               addressLine: `DK_META:${JSON.stringify(dkMeta)}`,
               city: templeCity || existingUser.city,
               district: templeTrustName || existingUser.district,
+              dharmaKarthaStatus:
+                existingUser.dharmaKarthaStatus === 'APPROVED' ? 'APPROVED' : 'PENDING',
               lastActiveAt: new Date(),
             },
           });
 
+          await this.authSessionService.grantRole(updated.id, 'DEVOTEE');
+          await this.authSessionService.grantRole(updated.id, 'DHARMA_KARTHA');
+          await this.authSessionService.upsertSocialAccount(updated.id, 'FIREBASE_PHONE', uid);
+          const session = await this.authSessionService.issueSessionForUser(updated, 'DHARMA_KARTHA');
+
           return {
             success: true,
             message: 'Dharma Kartha (Temple Founder) profile registered successfully!',
+            ...session,
             user: {
               id: updated.id,
               phoneNumber: updated.phoneNumber,
               fullName: updated.fullName,
               email: updated.email,
               role: 'DHARMA_KARTHA',
+              roles: session.roles,
+              dharmaKarthaStatus: session.dharmaKarthaStatus,
               templeName,
               templeTrustName,
               templeCity,
@@ -217,18 +232,27 @@ export class FirebaseAuthService {
             addressLine: `DK_META:${JSON.stringify(dkMeta)}`,
             city: templeCity || null,
             district: templeTrustName || null,
+            dharmaKarthaStatus: 'PENDING',
             lastActiveAt: new Date(),
           },
         });
 
+        await this.authSessionService.grantRole(newUser.id, 'DHARMA_KARTHA');
+        await this.authSessionService.upsertSocialAccount(newUser.id, 'FIREBASE_PHONE', uid);
+        const session = await this.authSessionService.issueSessionForUser(newUser, 'DHARMA_KARTHA');
+
         return {
           success: true,
           message: 'Dharma Kartha account registered successfully! Welcome to Saranam Ayyappa.',
+          ...session,
           user: {
             id: newUser.id,
             phoneNumber: newUser.phoneNumber,
             fullName: newUser.fullName,
-            role: 'DHARMA_KARTHA',
+            role: session.activeRole,
+            activeRole: session.activeRole,
+            roles: session.roles,
+            dharmaKarthaStatus: session.dharmaKarthaStatus,
             templeName,
             templeTrustName,
             templeCity,
@@ -251,15 +275,23 @@ export class FirebaseAuthService {
           },
         });
 
+        await this.authSessionService.grantRole(newUser.id, 'DEVOTEE');
+        await this.authSessionService.upsertSocialAccount(newUser.id, 'FIREBASE_PHONE', uid);
+        const session = await this.authSessionService.issueSessionForUser(newUser, 'CUSTOMER');
+
         return {
           success: true,
           message: 'Account registered successfully! Welcome to Saranam Ayyappa.',
+          ...session,
           user: {
             id: newUser.id,
             phoneNumber: newUser.phoneNumber,
             fullName: newUser.fullName,
             email: newUser.email,
-            role: 'CUSTOMER',
+            role: session.activeRole,
+            activeRole: session.activeRole,
+            roles: session.roles,
+            dharmaKarthaStatus: session.dharmaKarthaStatus,
           },
         };
       }
@@ -279,7 +311,7 @@ export class FirebaseAuthService {
     }
 
     if (existingUser.isSuspended) {
-      throw new UnauthorizedException('Your devotee account is currently suspended. Please contact temple administration.');
+      throw new UnauthorizedException(ACCOUNT_BLOCKED_MESSAGE);
     }
 
     if (role === 'DHARMA_KARTHA' && !hasDkAccount) {
@@ -313,15 +345,26 @@ export class FirebaseAuthService {
       } catch {}
     }
 
+    await this.authSessionService.grantRole(updatedUser.id, 'DEVOTEE');
+    if (role === 'DHARMA_KARTHA') {
+      await this.authSessionService.grantRole(updatedUser.id, 'DHARMA_KARTHA');
+    }
+    await this.authSessionService.upsertSocialAccount(updatedUser.id, 'FIREBASE_PHONE', uid);
+    const session = await this.authSessionService.issueSessionForUser(updatedUser, role);
+
     return {
       success: true,
       message: `Login successful as ${role === 'DHARMA_KARTHA' ? 'Dharma Kartha (Temple Founder)' : 'Customer'}! Welcome to Saranam Ayyappa.`,
+      ...session,
       user: {
         id: updatedUser.id,
         phoneNumber: updatedUser.phoneNumber,
         fullName: updatedUser.fullName,
         email: updatedUser.email,
-        role: currentRole,
+        role: session.activeRole,
+        activeRole: session.activeRole,
+        roles: session.roles,
+        dharmaKarthaStatus: session.dharmaKarthaStatus,
         templeName: currentTempleName,
         templeTrustName: currentTempleTrust,
         templeCity: currentTempleCity,

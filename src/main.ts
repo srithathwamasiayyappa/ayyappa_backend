@@ -2,17 +2,68 @@ import * as dotenv from 'dotenv';
 dotenv.config();
 
 import { NestFactory } from '@nestjs/core';
+import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import * as express from 'express';
 import * as path from 'path';
 import * as fs from 'fs';
 
+function buildAllowedCorsOrigins(): Set<string> {
+  const configured = (process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+  const defaults = [
+    'https://saranamayyappa.in',
+    'https://www.saranamayyappa.in',
+    'https://admin.saranamayyappa.in',
+    'https://sannidhi.saranamayyappa.in',
+  ];
+
+  if (process.env.NODE_ENV !== 'production') {
+    defaults.push(
+      'http://localhost:3000',
+      'http://localhost:3001',
+      'http://localhost:3002',
+      'http://localhost:8081',
+      'http://127.0.0.1:3000',
+      'http://127.0.0.1:3001',
+      'http://127.0.0.1:3002',
+    );
+  }
+
+  return new Set(configured.length > 0 ? configured : defaults);
+}
+
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  const allowedOrigins = buildAllowedCorsOrigins();
+
   app.enableCors({
-    origin: true,
+    origin: (origin, callback) => {
+      // Allow native mobile apps / curl / server-to-server calls without an Origin header
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (allowedOrigins.has(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Origin ${origin} is not allowed by CORS`), false);
+    },
     credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
   });
+
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+      transformOptions: { enableImplicitConversion: true },
+    }),
+  );
   app.setGlobalPrefix('api/v1');
 
   // Support payload limit up to 20MB for image data

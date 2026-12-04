@@ -1,5 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { Public } from '../../common/security/decorators';
 
 const LANGUAGE_METADATA: Record<string, { native: string; english: string; continueText: string }> = {
   te: { native: 'తెలుగు', english: 'Telugu', continueText: 'కొనసాగించండి' },
@@ -9,6 +10,7 @@ const LANGUAGE_METADATA: Record<string, { native: string; english: string; conti
   hi: { native: 'हिन्दी', english: 'Hindi', continueText: 'जारी रखें' },
 };
 
+@Public()
 @Controller('languages')
 export class LanguagesController {
   constructor(private readonly prisma: PrismaService) {}
