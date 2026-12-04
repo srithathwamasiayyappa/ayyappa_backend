@@ -7,8 +7,8 @@ import { ACCOUNT_BLOCKED_MESSAGE } from './constants';
 export const JWT_ISSUER = 'saranam-ayyappa-api';
 export const USER_AUDIENCE = 'saranam-ayyappa-app';
 export const ADMIN_AUDIENCE = 'saranam-ayyappa-admin';
-export const ACCESS_TOKEN_TTL_SEC = 30 * 24 * 60 * 60; // 30 days
-export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+export const ACCESS_TOKEN_TTL_SEC = 7 * 24 * 60 * 60; // 7 days (10,080 minutes)
+export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days (43,200 minutes)
 
 export interface AccessTokenClaims {
   sub: number;
