@@ -431,6 +431,164 @@ export class UsersService {
     return { success: true, message: 'Password updated successfully.' };
   }
 
+  async requestPasswordUpdateOtp(
+    userId: number,
+    channel: 'EMAIL' | 'MOBILE',
+    rawIdentifier?: string,
+  ) {
+    const user = await this.prisma.appUser.findUnique({ where: { id: userId } });
+    if (!user || user.isDeleted) {
+      throw new NotFoundException('User profile not found.');
+    }
+
+    const targetChannel = String(channel || '').toUpperCase() === 'MOBILE' ? 'MOBILE' : 'EMAIL';
+
+    if (targetChannel === 'EMAIL') {
+      const cleanEmail = String(rawIdentifier || user.email || '').trim().toLowerCase();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw new BadRequestException('Please enter a valid email address.');
+      }
+      const key = `pw_auth:${userId}:EMAIL`;
+      const cooldown = KeyedOtpManager.getRemainingCooldown(key);
+      if (cooldown > 0) {
+        throw new BadRequestException(`Please wait ${cooldown}s before requesting another OTP.`);
+      }
+      const otp = String(crypto.randomInt(100000, 999999));
+      KeyedOtpManager.saveChallenge(key, `${cleanEmail}|${otp}`);
+      await EmailOtpService.sendPasswordRecoveryOtpEmail(cleanEmail, otp, user.fullName || 'Devotee');
+      return {
+        success: true,
+        channel: 'EMAIL',
+        identifier: cleanEmail,
+        message: `OTP sent to ${cleanEmail}.`,
+      };
+    }
+
+    const candidateMobile = String(rawIdentifier || user.phoneNumber || '').trim();
+    const normalized = normalizeMobileNumber(candidateMobile);
+    const key = `pw_auth:${userId}:MOBILE`;
+    const cooldown = KeyedOtpManager.getRemainingCooldown(key);
+    if (cooldown > 0) {
+      throw new BadRequestException(`Please wait ${cooldown}s before requesting another OTP.`);
+    }
+
+    if (process.env.MSG91_AUTH_KEY) {
+      const msg91Res = await Msg91Service.sendOtp(normalized.national10);
+      if (!msg91Res.success) {
+        throw new BadRequestException(msg91Res.message || 'Unable to send mobile OTP.');
+      }
+      KeyedOtpManager.saveChallenge(key, `${normalized.canonicalE164}|MSG91`);
+      return {
+        success: true,
+        channel: 'MOBILE',
+        identifier: normalized.canonicalE164,
+        message: `OTP sent to +91 ${normalized.national10}.`,
+      };
+    }
+
+    const otp = String(crypto.randomInt(100000, 999999));
+    KeyedOtpManager.saveChallenge(key, `${normalized.canonicalE164}|${otp}`);
+    return {
+      success: true,
+      channel: 'MOBILE',
+      identifier: normalized.canonicalE164,
+      message: `OTP sent to +91 ${normalized.national10}.`,
+      ...(process.env.NODE_ENV !== 'production' ? { demoOtp: otp } : {}),
+    };
+  }
+
+  async verifyPasswordUpdateOtp(
+    userId: number,
+    channel: 'EMAIL' | 'MOBILE',
+    rawIdentifier: string | undefined,
+    otp: string,
+  ) {
+    const user = await this.prisma.appUser.findUnique({ where: { id: userId } });
+    if (!user || user.isDeleted) {
+      throw new NotFoundException('User profile not found.');
+    }
+
+    const trimmedOtp = String(otp || '').trim();
+    if (trimmedOtp.length !== 6) {
+      throw new BadRequestException('Please enter a valid 6-digit OTP.');
+    }
+
+    const targetChannel = String(channel || '').toUpperCase() === 'MOBILE' ? 'MOBILE' : 'EMAIL';
+    const key = `pw_auth:${userId}:${targetChannel}`;
+
+    if (targetChannel === 'EMAIL') {
+      const cleanEmail = String(rawIdentifier || user.email || '').trim().toLowerCase();
+      const check = KeyedOtpManager.verify(key, `${cleanEmail}|${trimmedOtp}`);
+      if (!check.valid) {
+        throw new BadRequestException(check.reason || 'Invalid or expired Email OTP.');
+      }
+      if (!user.email || user.email.toLowerCase() === cleanEmail) {
+        await this.prisma
+          .$executeRawUnsafe(
+            'UPDATE app_users SET email = COALESCE(email, ?), email_verified = 1 WHERE id = ?',
+            cleanEmail,
+            userId,
+          )
+          .catch(() => {});
+      }
+    } else {
+      const candidateMobile = String(rawIdentifier || user.phoneNumber || '').trim();
+      const normalized = normalizeMobileNumber(candidateMobile);
+      if (process.env.MSG91_AUTH_KEY) {
+        const msg91Verify = await Msg91Service.verifyOtp(normalized.national10, trimmedOtp);
+        if (!msg91Verify.verified) {
+          throw new BadRequestException(msg91Verify.message || 'Invalid or expired Mobile OTP.');
+        }
+      } else {
+        const check = KeyedOtpManager.verify(key, `${normalized.canonicalE164}|${trimmedOtp}`);
+        if (!check.valid) {
+          throw new BadRequestException(check.reason || 'Invalid or expired Mobile OTP.');
+        }
+      }
+      if (!user.phoneNumber || user.phoneNumber === normalized.canonicalE164) {
+        await this.prisma
+          .$executeRawUnsafe(
+            'UPDATE app_users SET phone_number = COALESCE(phone_number, ?), mobile_verified = 1 WHERE id = ?',
+            normalized.canonicalE164,
+            userId,
+          )
+          .catch(() => {});
+      }
+    }
+
+    KeyedOtpManager.saveChallenge(`pw_verified:${userId}`, 'VERIFIED');
+    return {
+      success: true,
+      verified: true,
+      channel: targetChannel,
+      message: `${targetChannel === 'EMAIL' ? 'Email' : 'Mobile'} OTP verified. You can now set your password.`,
+    };
+  }
+
+  async saveVerifiedPassword(
+    userId: number,
+    password: string,
+    confirmPassword: string,
+  ) {
+    validatePasswordPolicy(password, confirmPassword);
+    const user = await this.prisma.appUser.findUnique({ where: { id: userId } });
+    if (!user || user.isDeleted) {
+      throw new NotFoundException('User profile not found.');
+    }
+
+    const verifiedCheck = KeyedOtpManager.verify(`pw_verified:${userId}`, 'VERIFIED');
+    if (!verifiedCheck.valid) {
+      throw new BadRequestException('Please verify your Email or Mobile OTP first before saving your password.');
+    }
+
+    const { hash, algo } = await hashPassword(password);
+    await persistUserPassword(this.prisma, userId, hash, algo);
+    return {
+      success: true,
+      message: user.passwordHash ? 'Password updated successfully.' : 'Password created successfully.',
+    };
+  }
+
   async requestMobileLinkOtp(userId: number, rawPhoneNumber: string) {
     const normalized = normalizeMobileNumber(rawPhoneNumber);
     const existingOwner = await this.prisma.appUser.findFirst({
@@ -506,6 +664,7 @@ export class UsersService {
       }
     }
 
+    await (this.prisma as any).ensureAppUserVerificationColumns?.();
     try {
       await this.prisma.appUser.update({
         where: { id: userId },
@@ -522,10 +681,10 @@ export class UsersService {
         where: { id: userId },
         data: { phoneNumber: normalized.canonicalE164 },
       });
-      await this.prisma
-        .$executeRawUnsafe('UPDATE app_users SET mobile_verified = 1 WHERE id = ?', userId)
-        .catch(() => {});
     }
+    await this.prisma
+      .$executeRawUnsafe('UPDATE app_users SET mobile_verified = 1 WHERE id = ?', userId)
+      .catch(() => {});
 
     const dynamicKey = crypto.randomBytes(16).toString('hex');
     return {
@@ -599,6 +758,7 @@ export class UsersService {
       throw new BadRequestException(localVerify.reason || 'Invalid or expired OTP code.');
     }
 
+    await (this.prisma as any).ensureAppUserVerificationColumns?.();
     try {
       await this.prisma.appUser.update({
         where: { id: userId },
@@ -615,10 +775,10 @@ export class UsersService {
         where: { id: userId },
         data: { email: cleanEmail },
       });
-      await this.prisma
-        .$executeRawUnsafe('UPDATE app_users SET email_verified = 1 WHERE id = ?', userId)
-        .catch(() => {});
     }
+    await this.prisma
+      .$executeRawUnsafe('UPDATE app_users SET email_verified = 1 WHERE id = ?', userId)
+      .catch(() => {});
 
     const dynamicKey = crypto.randomBytes(16).toString('hex');
     const verifiedOtp = String(otp || '').trim();

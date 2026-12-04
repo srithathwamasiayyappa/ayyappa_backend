@@ -83,6 +83,35 @@ export class UsersController {
     );
   }
 
+  @Post('me/password/request-otp')
+  async requestPasswordUpdateOtp(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Body() body: { channel: 'EMAIL' | 'MOBILE'; identifier?: string },
+  ) {
+    return this.usersService.requestPasswordUpdateOtp(principal.id, body.channel, body.identifier);
+  }
+
+  @Post('me/password/verify-otp')
+  async verifyPasswordUpdateOtp(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Body() body: { channel: 'EMAIL' | 'MOBILE'; identifier?: string; otp: string },
+  ) {
+    return this.usersService.verifyPasswordUpdateOtp(
+      principal.id,
+      body.channel,
+      body.identifier,
+      body.otp,
+    );
+  }
+
+  @Post('me/password/save')
+  async saveVerifiedPassword(
+    @CurrentUser() principal: AuthenticatedUser,
+    @Body() body: { password: string; confirmPassword: string },
+  ) {
+    return this.usersService.saveVerifiedPassword(principal.id, body.password, body.confirmPassword);
+  }
+
   @Post('me/mobile/request-otp')
   async requestMobileLinkOtp(
     @CurrentUser() principal: AuthenticatedUser,
