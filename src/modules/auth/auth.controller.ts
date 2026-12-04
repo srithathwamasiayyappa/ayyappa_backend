@@ -1434,6 +1434,7 @@ export class AuthController {
   @Post('login-password')
   async loginWithPassword(@Body() body: LoginPasswordDto) {
     await this.ensureDatabaseOnline();
+    await (this.prisma as any).ensureAppUserVerificationColumns?.();
     const rawIdentifier = String(body.identifier || '').trim();
     const isEmail = rawIdentifier.includes('@');
 
@@ -1443,7 +1444,22 @@ export class AuthController {
       user = await this.prisma.appUser.findUnique({
         where: { email: cleanEmail },
       });
-      if (!user || !(user as any).emailVerified) {
+      if (!user) {
+        throw new UnauthorizedException('Invalid credentials or email is not verified.');
+      }
+      let isEmailVerified = Boolean((user as any).emailVerified);
+      if (!isEmailVerified) {
+        try {
+          const rows: any[] = await this.prisma.$queryRawUnsafe(
+            'SELECT email_verified FROM app_users WHERE id = ? LIMIT 1',
+            user.id,
+          );
+          isEmailVerified = Number(rows?.[0]?.email_verified) === 1;
+        } catch {
+          // Ignore if column lookup fails
+        }
+      }
+      if (!isEmailVerified) {
         throw new UnauthorizedException('Invalid credentials or email is not verified.');
       }
     } else {
