@@ -4402,6 +4402,34 @@ export class AdminController {
       create: { key: 'category_services', value: JSON.stringify(services), description: 'Devotional Services Directory' }
     });
 
+    // Also sync dedicated category_services table in MySQL
+    try {
+      if ((this.prisma as any).categoryService) {
+        await (this.prisma as any).categoryService.upsert({
+          where: { serviceId },
+          update: {
+            title: newService.title,
+            sub: newService.sub,
+            url: newService.url,
+            artwork: newService.artwork,
+            image: newService.artwork,
+            displayOrder: newService.displayOrder,
+            isActive: newService.isActive
+          },
+          create: {
+            serviceId,
+            title: newService.title,
+            sub: newService.sub,
+            url: newService.url,
+            artwork: newService.artwork,
+            image: newService.artwork,
+            displayOrder: newService.displayOrder,
+            isActive: newService.isActive
+          }
+        });
+      }
+    } catch {}
+
     await this.syncCategoryServicesToContentCategories();
 
     return {
@@ -4451,6 +4479,34 @@ export class AdminController {
       update: { value: JSON.stringify(services) },
       create: { key: 'category_services', value: JSON.stringify(services), description: 'Devotional Services Directory' }
     });
+
+    // Also sync dedicated category_services table in MySQL
+    try {
+      if ((this.prisma as any).categoryService) {
+        await (this.prisma as any).categoryService.upsert({
+          where: { serviceId },
+          update: {
+            title: newService.title,
+            sub: newService.sub,
+            url: newService.url,
+            artwork: newService.artwork,
+            image: newService.artwork,
+            displayOrder: newService.displayOrder,
+            isActive: newService.isActive
+          },
+          create: {
+            serviceId,
+            title: newService.title,
+            sub: newService.sub,
+            url: newService.url,
+            artwork: newService.artwork,
+            image: newService.artwork,
+            displayOrder: newService.displayOrder,
+            isActive: newService.isActive
+          }
+        });
+      }
+    } catch {}
 
     // Also sync dedicated category_services table in MySQL
     try {
@@ -4557,6 +4613,34 @@ export class AdminController {
       update: { value: JSON.stringify(services) },
       create: { key: 'category_services', value: JSON.stringify(services), description: 'Devotional Services Directory' }
     });
+
+    // Also sync dedicated category_services table in MySQL
+    try {
+      if ((this.prisma as any).categoryService) {
+        await (this.prisma as any).categoryService.upsert({
+          where: { serviceId },
+          update: {
+            title: newService.title,
+            sub: newService.sub,
+            url: newService.url,
+            artwork: newService.artwork,
+            image: newService.artwork,
+            displayOrder: newService.displayOrder,
+            isActive: newService.isActive
+          },
+          create: {
+            serviceId,
+            title: newService.title,
+            sub: newService.sub,
+            url: newService.url,
+            artwork: newService.artwork,
+            image: newService.artwork,
+            displayOrder: newService.displayOrder,
+            isActive: newService.isActive
+          }
+        });
+      }
+    } catch {}
 
     // Also soft-delete / archive in content_categories if it exists
     try {
