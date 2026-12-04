@@ -307,18 +307,7 @@ export class AuthController {
       };
     }
 
-    if (process.env.NODE_ENV === 'production') {
-      throw new ServiceUnavailableException('SMS verification gateway is not configured.');
-    }
-
-    // Non-production fallback: store HMAC-hashed 6-digit OTP without returning raw OTP in response or logs
-    const localOtp = crypto.randomInt(100000, 1000000).toString();
-    KeyedOtpManager.saveChallenge(cleanPhone, localOtp);
-    return {
-      success: true,
-      message: 'Verification code challenge generated.',
-      phoneNumber: cleanPhone,
-    };
+    throw new ServiceUnavailableException('SMS verification gateway is not configured.');
   }
 
   /**
@@ -503,6 +492,8 @@ export class AuthController {
           activeRole: session.activeRole,
           roles: session.roles,
           dharmaKarthaStatus: session.dharmaKarthaStatus,
+          profileImageUrl: newUser.profileImageUrl || '',
+          avatarUrl: newUser.profileImageUrl || '',
         },
       };
     } catch (err: any) {
@@ -596,6 +587,8 @@ export class AuthController {
         roles: session.roles,
         dharmaKarthaStatus: session.dharmaKarthaStatus,
         preferredLang: user.preferredLang,
+        profileImageUrl: user.profileImageUrl || '',
+        avatarUrl: user.profileImageUrl || '',
       },
     };
   }
@@ -782,6 +775,8 @@ export class AuthController {
         activeRole: session.activeRole,
         roles: session.roles,
         dharmaKarthaStatus: session.dharmaKarthaStatus,
+        profileImageUrl: user.profileImageUrl || '',
+        avatarUrl: user.profileImageUrl || '',
         profileOnboardingStatus: user.profileOnboardingStatus || 'PENDING',
       },
     };
@@ -1016,6 +1011,8 @@ export class AuthController {
         activeRole: session.activeRole,
         roles: session.roles,
         dharmaKarthaStatus: session.dharmaKarthaStatus,
+        profileImageUrl: user.profileImageUrl || '',
+        avatarUrl: user.profileImageUrl || '',
         profileOnboardingStatus: user.profileOnboardingStatus || 'PENDING',
       },
     };
@@ -1508,6 +1505,7 @@ export class AuthController {
         activeRole: session.activeRole,
         roles: session.roles,
         profileImageUrl: user.profileImageUrl || '',
+        avatarUrl: user.profileImageUrl || '',
         profileOnboardingStatus: user.profileOnboardingStatus,
       },
       accountCompletion,

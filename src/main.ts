@@ -5,8 +5,7 @@ import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import * as express from 'express';
-import * as path from 'path';
-import * as fs from 'fs';
+import { resolveUploadsRoot } from './common/utils/uploads-path.util';
 
 function buildAllowedCorsOrigins(): Set<string> {
   const configured = (process.env.CORS_ORIGINS || '')
@@ -71,16 +70,7 @@ async function bootstrap() {
   app.use(express.urlencoded({ limit: '20mb', extended: true }));
 
   // Find authoritative uploads directory
-  const candidates = [
-    path.join(process.cwd(), 'apps', 'api', 'uploads'),
-    path.join(__dirname, '..', '..', 'uploads'),
-    path.join(__dirname, '..', 'uploads'),
-    path.join(process.cwd(), 'uploads'),
-  ];
-  const uploadsDir = candidates.find((dir) => fs.existsSync(dir)) || candidates[0];
-  if (!fs.existsSync(uploadsDir)) {
-    fs.mkdirSync(uploadsDir, { recursive: true });
-  }
+  const uploadsDir = resolveUploadsRoot();
 
   app.use('/uploads', express.static(uploadsDir));
   app.use('/api/v1/uploads', express.static(uploadsDir));

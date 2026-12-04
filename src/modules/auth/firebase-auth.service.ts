@@ -207,6 +207,8 @@ export class FirebaseAuthService {
               role: 'DHARMA_KARTHA',
               roles: session.roles,
               dharmaKarthaStatus: session.dharmaKarthaStatus,
+              profileImageUrl: updated.profileImageUrl || '',
+              avatarUrl: updated.profileImageUrl || '',
               templeName,
               templeTrustName,
               templeCity,
@@ -253,6 +255,8 @@ export class FirebaseAuthService {
             activeRole: session.activeRole,
             roles: session.roles,
             dharmaKarthaStatus: session.dharmaKarthaStatus,
+            profileImageUrl: newUser.profileImageUrl || '',
+            avatarUrl: newUser.profileImageUrl || '',
             templeName,
             templeTrustName,
             templeCity,
@@ -292,6 +296,8 @@ export class FirebaseAuthService {
             activeRole: session.activeRole,
             roles: session.roles,
             dharmaKarthaStatus: session.dharmaKarthaStatus,
+            profileImageUrl: newUser.profileImageUrl || '',
+            avatarUrl: newUser.profileImageUrl || '',
           },
         };
       }
@@ -369,6 +375,8 @@ export class FirebaseAuthService {
         templeTrustName: currentTempleTrust,
         templeCity: currentTempleCity,
         preferredLang: updatedUser.preferredLang,
+        profileImageUrl: updatedUser.profileImageUrl || '',
+        avatarUrl: updatedUser.profileImageUrl || '',
         profileOnboardingStatus: updatedUser.profileOnboardingStatus,
       },
     };

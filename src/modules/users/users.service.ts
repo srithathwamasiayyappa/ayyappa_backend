@@ -7,6 +7,7 @@ import { EmailOtpService } from '../../common/email/email-otp.service';
 import { normalizeMobileNumber, getPhoneLookupVariants } from '../../common/utils/phone.util';
 import { validatePasswordPolicy, hashPassword, verifyPassword, persistUserPassword } from '../../common/security/password.util';
 import { decodeAndValidateBase64Image } from '../../common/security/upload-validator';
+import { resolveUploadsRoot } from '../../common/utils/uploads-path.util';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -247,9 +248,7 @@ export class UsersService {
     // Validate image magic bytes (JPEG/PNG/WebP only) & max 5MB
     const { buffer, image } = decodeAndValidateBase64Image(base64Image, 5 * 1024 * 1024);
 
-    const uploadsRoot = fs.existsSync(path.join(process.cwd(), 'apps', 'api', 'uploads'))
-      ? path.join(process.cwd(), 'apps', 'api', 'uploads')
-      : path.resolve(process.cwd(), 'uploads');
+    const uploadsRoot = resolveUploadsRoot();
     const uploadsDir = path.join(uploadsRoot, 'profiles');
     if (!fs.existsSync(uploadsDir)) {
       fs.mkdirSync(uploadsDir, { recursive: true });
