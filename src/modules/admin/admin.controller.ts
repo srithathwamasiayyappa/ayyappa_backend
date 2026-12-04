@@ -4359,7 +4359,7 @@ export class AdminController {
   @Post('category-services')
   async createCategoryService(@Body() body: any) {
     if (!body.title || !body.title.trim()) {
-      return { success: false, statusCode: 400, message: 'Service title is required.' };
+      throw new HttpException({ success: false, statusCode: 400, message: 'Service title is required.' }, HttpStatus.BAD_REQUEST);
     }
 
     const serviceId = (body.serviceId || body.id || body.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')).trim();
@@ -4373,7 +4373,7 @@ export class AdminController {
     }
 
     if (services.some(s => s.id === serviceId || s.serviceId === serviceId)) {
-      return { success: false, statusCode: 409, message: `Service with ID "${serviceId}" already exists.` };
+      throw new HttpException({ success: false, statusCode: 409, message: `Service with ID "${serviceId}" already exists.` }, HttpStatus.CONFLICT);
     }
 
     let finalArtwork = body.artwork?.trim() || '';
@@ -4423,7 +4423,7 @@ export class AdminController {
 
     const index = services.findIndex(s => s.id === id || s.serviceId === id);
     if (index === -1) {
-      return { success: false, statusCode: 404, message: 'Devotional service not found.' };
+      throw new HttpException({ success: false, statusCode: 404, message: 'Devotional service not found.' }, HttpStatus.NOT_FOUND);
     }
 
     if (body.title) services[index].title = body.title.trim();
@@ -4446,9 +4446,10 @@ export class AdminController {
       services[index].status = body.isActive ? 'active' : 'inactive';
     }
 
-    await this.prisma.appSetting.update({
+    await this.prisma.appSetting.upsert({
       where: { key: 'category_services' },
-      data: { value: JSON.stringify(services) }
+      update: { value: JSON.stringify(services) },
+      create: { key: 'category_services', value: JSON.stringify(services), description: 'Devotional Services Directory' }
     });
 
     // Also sync dedicated category_services table in MySQL
@@ -4551,9 +4552,10 @@ export class AdminController {
       return { success: false, statusCode: 404, message: 'Devotional service not found.' };
     }
 
-    await this.prisma.appSetting.update({
+    await this.prisma.appSetting.upsert({
       where: { key: 'category_services' },
-      data: { value: JSON.stringify(services) }
+      update: { value: JSON.stringify(services) },
+      create: { key: 'category_services', value: JSON.stringify(services), description: 'Devotional Services Directory' }
     });
 
     // Also soft-delete / archive in content_categories if it exists
